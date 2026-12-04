@@ -7,7 +7,6 @@ import {
   MessageCircle,
   Share2,
   Loader2,
-  MapPin,
 } from "lucide-react";
 
 interface StudioConfig {
@@ -186,11 +185,6 @@ export default function LinktreeHomePage() {
     return `https://instagram.com/${raw}`;
   };
 
-  const getMapsUrl = () => {
-    const addr = config?.address || "Av. Paulista, 1000 - São Paulo";
-    return `https://maps.google.com/?q=${encodeURIComponent(addr)}`;
-  };
-
   const handleLinkClick = (item: LinkItem) => {
     const targetKey = `link-${item.id}`;
     setNavigatingTo(targetKey);
@@ -324,16 +318,6 @@ export default function LinktreeHomePage() {
           className="flex items-center justify-center gap-3.5 mt-3 mb-7 animate-card"
           style={{ animationDelay: "190ms" }}
         >
-          {/* Website / Painel Admin */}
-          <button
-            type="button"
-            onClick={() => router.push("/admin")}
-            aria-label="Painel Administrativo"
-            className="w-9 h-9 rounded-lg bg-[#FCEEEF] hover:bg-[#18181B] text-[#18181B] hover:text-[#FAF7F2] border border-[#C5A880]/35 flex items-center justify-center smooth-press cursor-pointer"
-          >
-            <Globe className="w-[18px] h-[18px] stroke-[2]" />
-          </button>
-
           {/* Instagram SVG */}
           <a
             href={getInstagramUrl()}
@@ -396,16 +380,15 @@ export default function LinktreeHomePage() {
             </svg>
           </a>
 
-          {/* Location */}
-          <a
-            href={getMapsUrl()}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Localização"
+          {/* Website / Painel Admin */}
+          <button
+            type="button"
+            onClick={() => router.push("/admin")}
+            aria-label="Painel Administrativo"
             className="w-9 h-9 rounded-lg bg-[#FCEEEF] hover:bg-[#18181B] text-[#18181B] hover:text-[#FAF7F2] border border-[#C5A880]/35 flex items-center justify-center smooth-press"
           >
-            <MapPin className="w-[18px] h-[18px] stroke-[2]" />
-          </a>
+            <Globe className="w-[18px] h-[18px] stroke-[2]" />
+          </button>
         </div>
 
         {/* Linktree Buttons List — nearly full width of the card, reduced border radius (rounded-xl), dynamic palette */}
