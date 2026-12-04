@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { Suspense, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import {
   AlertTriangle,
@@ -87,6 +87,22 @@ function formatPhoneBR(phone: string): string {
 }
 
 export default function AtendimentoDetailPage() {
+  return (
+    <Suspense fallback={<AtendimentoDetailFallback />}>
+      <AtendimentoDetailContent />
+    </Suspense>
+  );
+}
+
+function AtendimentoDetailFallback() {
+  return (
+    <div className="min-h-screen bg-[#FAF8F5] text-[#111111] pb-16 font-sans">
+      <div className="max-w-[440px] mx-auto min-h-screen bg-[#FAF8F5] animate-pulse" />
+    </div>
+  );
+}
+
+function AtendimentoDetailContent() {
   const router = useRouter();
   const params = useParams();
   const rawId = Array.isArray(params?.id) ? params.id[0] : params?.id;

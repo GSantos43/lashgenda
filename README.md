@@ -2,6 +2,26 @@ This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-
 
 ## Getting Started
 
+## Banco de dados (Supabase)
+
+O projeto usa PostgreSQL no Supabase através do Prisma. Copie `.env.example` para
+`.env` e preencha as duas URLs privadas obtidas em **Supabase Dashboard → Connect**:
+
+- `DATABASE_URL`: **Transaction pooler** (porta `6543`), com `pgbouncer=true`.
+- `DIRECT_URL`: **Session pooler** (porta `5432`), usada pelo Prisma nas migrações.
+
+Para aplicar migrações já versionadas em produção:
+
+```bash
+npx prisma migrate deploy
+```
+
+Para desenvolvimento, depois de configurar o banco:
+
+```bash
+npx prisma migrate dev
+```
+
 First, run the development server:
 
 ```bash

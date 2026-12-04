@@ -636,7 +636,7 @@ export async function POST(req: NextRequest) {
             : pk
         );
         await prisma.$executeRawUnsafe(
-          `UPDATE "StudioConfig" SET "superAdminPasskeysJson" = ? WHERE "id" = 1`,
+          `UPDATE "StudioConfig" SET "superAdminPasskeysJson" = $1 WHERE "id" = 1`,
           JSON.stringify(updatedSuper)
         );
 
@@ -670,7 +670,7 @@ export async function POST(req: NextRequest) {
           : pk
       );
       await prisma.$executeRawUnsafe(
-        `UPDATE "StudioConfig" SET "passkeysJson" = ? WHERE "id" = 1`,
+        `UPDATE "StudioConfig" SET "passkeysJson" = $1 WHERE "id" = 1`,
         JSON.stringify(updatedPasskeys)
       );
 
@@ -889,13 +889,13 @@ export async function POST(req: NextRequest) {
           newUsername || config.superAdminUsername || "fr4nce";
         if (disablePasskey2FA) {
           await prisma.$executeRawUnsafe(
-            `UPDATE "StudioConfig" SET "superAdminUsername" = ?, "superAdminPassword" = ?, "superAdminRequire2FA" = 0 WHERE "id" = 1`,
+            `UPDATE "StudioConfig" SET "superAdminUsername" = $1, "superAdminPassword" = $2, "superAdminRequire2FA" = false WHERE "id" = 1`,
             finalSuperUser,
             newPassword
           );
         } else {
           await prisma.$executeRawUnsafe(
-            `UPDATE "StudioConfig" SET "superAdminUsername" = ?, "superAdminPassword" = ? WHERE "id" = 1`,
+            `UPDATE "StudioConfig" SET "superAdminUsername" = $1, "superAdminPassword" = $2 WHERE "id" = 1`,
             finalSuperUser,
             newPassword
           );
@@ -929,13 +929,13 @@ export async function POST(req: NextRequest) {
 
       if (disablePasskey2FA) {
         await prisma.$executeRawUnsafe(
-          `UPDATE "StudioConfig" SET "adminUsername" = ?, "adminPassword" = ?, "requirePasskey2FA" = 0 WHERE "id" = 1`,
+          `UPDATE "StudioConfig" SET "adminUsername" = $1, "adminPassword" = $2, "requirePasskey2FA" = false WHERE "id" = 1`,
           finalUsername,
           newPassword
         );
       } else {
         await prisma.$executeRawUnsafe(
-          `UPDATE "StudioConfig" SET "adminUsername" = ?, "adminPassword" = ? WHERE "id" = 1`,
+          `UPDATE "StudioConfig" SET "adminUsername" = $1, "adminPassword" = $2 WHERE "id" = 1`,
           finalUsername,
           newPassword
         );
@@ -1096,12 +1096,12 @@ export async function POST(req: NextRequest) {
 
       if (targetRole === "superadmin") {
         await prisma.$executeRawUnsafe(
-          `UPDATE "StudioConfig" SET "superAdminPasskeysJson" = ? WHERE "id" = 1`,
+          `UPDATE "StudioConfig" SET "superAdminPasskeysJson" = $1 WHERE "id" = 1`,
           JSON.stringify(nextList)
         );
       } else {
         await prisma.$executeRawUnsafe(
-          `UPDATE "StudioConfig" SET "passkeysJson" = ? WHERE "id" = 1`,
+          `UPDATE "StudioConfig" SET "passkeysJson" = $1 WHERE "id" = 1`,
           JSON.stringify(nextList)
         );
       }
@@ -1124,10 +1124,10 @@ export async function POST(req: NextRequest) {
         const storedPasskeys = parsePasskeys(config?.superAdminPasskeysJson);
         const nextList = storedPasskeys.filter((pk) => pk.id !== passkeyId);
         const nextRequire2FA =
-          nextList.length === 0 ? 0 : config?.superAdminRequire2FA ? 1 : 0;
+          nextList.length > 0 && Boolean(config?.superAdminRequire2FA);
 
         await prisma.$executeRawUnsafe(
-          `UPDATE "StudioConfig" SET "superAdminPasskeysJson" = ?, "superAdminRequire2FA" = ? WHERE "id" = 1`,
+          `UPDATE "StudioConfig" SET "superAdminPasskeysJson" = $1, "superAdminRequire2FA" = $2 WHERE "id" = 1`,
           JSON.stringify(nextList),
           nextRequire2FA
         );
@@ -1135,10 +1135,10 @@ export async function POST(req: NextRequest) {
         const storedPasskeys = parsePasskeys(config?.passkeysJson);
         const nextList = storedPasskeys.filter((pk) => pk.id !== passkeyId);
         const nextRequire2FA =
-          nextList.length === 0 ? 0 : config?.requirePasskey2FA ? 1 : 0;
+          nextList.length > 0 && Boolean(config?.requirePasskey2FA);
 
         await prisma.$executeRawUnsafe(
-          `UPDATE "StudioConfig" SET "passkeysJson" = ?, "requirePasskey2FA" = ? WHERE "id" = 1`,
+          `UPDATE "StudioConfig" SET "passkeysJson" = $1, "requirePasskey2FA" = $2 WHERE "id" = 1`,
           JSON.stringify(nextList),
           nextRequire2FA
         );
@@ -1167,8 +1167,8 @@ export async function POST(req: NextRequest) {
           );
         }
         await prisma.$executeRawUnsafe(
-          `UPDATE "StudioConfig" SET "superAdminRequire2FA" = ? WHERE "id" = 1`,
-          enabled ? 1 : 0
+          `UPDATE "StudioConfig" SET "superAdminRequire2FA" = $1 WHERE "id" = 1`,
+          enabled
         );
       } else {
         const storedPasskeys = parsePasskeys(config?.passkeysJson);
@@ -1179,8 +1179,8 @@ export async function POST(req: NextRequest) {
           );
         }
         await prisma.$executeRawUnsafe(
-          `UPDATE "StudioConfig" SET "requirePasskey2FA" = ? WHERE "id" = 1`,
-          enabled ? 1 : 0
+          `UPDATE "StudioConfig" SET "requirePasskey2FA" = $1 WHERE "id" = 1`,
+          enabled
         );
       }
 
@@ -1228,7 +1228,7 @@ export async function POST(req: NextRequest) {
       }
 
       await prisma.$executeRawUnsafe(
-        `UPDATE "StudioConfig" SET "smtpHost" = ?, "smtpPort" = ?, "smtpUser" = ?, "smtpPass" = ? WHERE "id" = 1`,
+        `UPDATE "StudioConfig" SET "smtpHost" = $1, "smtpPort" = $2, "smtpUser" = $3, "smtpPass" = $4 WHERE "id" = 1`,
         smtpHost,
         smtpPort,
         smtpUser,
@@ -1371,7 +1371,7 @@ export async function POST(req: NextRequest) {
           : current?.smtpPass || "";
 
       await prisma.$executeRawUnsafe(
-        `UPDATE "StudioConfig" SET "adminEmail" = ?, "superAdminUsername" = ?, "superAdminPassword" = ?, "superAdminEmail" = ?, "smtpHost" = ?, "smtpPort" = ?, "smtpUser" = ?, "smtpPass" = ? WHERE "id" = 1`,
+        `UPDATE "StudioConfig" SET "adminEmail" = $1, "superAdminUsername" = $2, "superAdminPassword" = $3, "superAdminEmail" = $4, "smtpHost" = $5, "smtpPort" = $6, "smtpUser" = $7, "smtpPass" = $8 WHERE "id" = 1`,
         nextAdminEmail,
         newSuperUser,
         newSuperPass,

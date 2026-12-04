@@ -7,13 +7,39 @@ const globalForPrisma = globalThis as unknown as {
 
 const PRISMA_SCHEMA_VERSION = 2;
 
+function getRuntimeDatabaseUrl(): string | undefined {
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) return undefined;
+
+  try {
+    const url = new URL(databaseUrl);
+    const isSupabaseTransactionPooler =
+      url.hostname.endsWith(".pooler.supabase.com") && url.port === "6543";
+
+    if (isSupabaseTransactionPooler) {
+      url.searchParams.set("pgbouncer", "true");
+    }
+
+    return url.toString();
+  } catch {
+    return databaseUrl;
+  }
+}
+
+const prismaOptions: ConstructorParameters<typeof PrismaClient>[0] = {
+  log: ["error"],
+};
+const runtimeDatabaseUrl = getRuntimeDatabaseUrl();
+
+if (runtimeDatabaseUrl) {
+  prismaOptions.datasources = { db: { url: runtimeDatabaseUrl } };
+}
+
 export const prisma =
   globalForPrisma.prisma &&
   globalForPrisma.prismaSchemaVersion === PRISMA_SCHEMA_VERSION
     ? globalForPrisma.prisma
-    : new PrismaClient({
-        log: ["error"],
-      });
+    : new PrismaClient(prismaOptions);
 
 if (process.env.NODE_ENV !== "production") {
   globalForPrisma.prisma = prisma;
