@@ -12,6 +12,7 @@ import {
   Search,
   ArrowRight,
 } from "lucide-react";
+import { useNavigationLoader } from "@/components/NavigationLoader";
 
 interface StudioConfig {
   studioName: string;
@@ -87,6 +88,11 @@ function CatalogPhoto({ src, alt }: { src: string; alt: string }) {
 
 export default function CatalogoPage() {
   const router = useRouter();
+  const { startNavigation } = useNavigationLoader();
+  const navigate = (href: string) => {
+    startNavigation();
+    router.push(href);
+  };
   const pathname = usePathname();
   const [loading, setLoading] = useState(true);
   const [bookingId, setBookingId] = useState<number | null>(null);
@@ -137,7 +143,7 @@ export default function CatalogoPage() {
 
   const handleSelectForBooking = (serviceId: number) => {
     setBookingId(serviceId);
-    router.push(`/agendar?serviceId=${serviceId}`);
+    navigate(`/agendar?serviceId=${serviceId}`);
     setTimeout(() => setBookingId(null), 500);
   };
 
@@ -215,7 +221,7 @@ export default function CatalogoPage() {
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => router.push("/")}
+              onClick={() => navigate("/")}
               aria-label="Voltar"
               className="w-9 h-9 -ml-2 rounded-full flex items-center justify-center text-[#111111] hover:bg-black/5 smooth-press cursor-pointer"
             >
@@ -229,7 +235,7 @@ export default function CatalogoPage() {
 
           <button
             type="button"
-            onClick={() => router.push("/agendar")}
+            onClick={() => navigate("/agendar")}
             className="px-5 py-2.5 rounded-full bg-[#09090B] hover:bg-zinc-800 text-white text-[13px] font-bold flex items-center gap-2 shadow-xs smooth-press cursor-pointer"
           >
             <Calendar className="w-4 h-4" />

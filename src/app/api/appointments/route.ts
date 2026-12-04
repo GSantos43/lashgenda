@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, normalizePhone, formatCurrencyBR } from "@/lib/prisma";
+import { sendAdminPush } from "@/lib/web-push";
+import { parseSlots, parseWeeklySlots, slotsForWeekday, weekdayForDate } from "@/lib/schedule";
 
 
 export async function GET(req: NextRequest) {
@@ -56,6 +58,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const weekday = weekdayForDate(String(date));
+    if (weekday === null) {
+      return NextResponse.json({ error: "Data inválida." }, { status: 400 });
+    }
+
     const normalizedPhone = normalizePhone(clientPhone);
     if (normalizedPhone.length < 10 || normalizedPhone.length > 11) {
       return NextResponse.json(
@@ -85,6 +92,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: "Procedimento selecionado não encontrado ou indisponível." },
         { status: 404 }
+      );
+    }
+
+    const config = await prisma.studioConfig.findUnique({ where: { id: 1 } });
+    const slotsForDate = slotsForWeekday(
+      parseWeeklySlots(config?.weeklySlotsJson),
+      weekday,
+      parseSlots(config?.availableSlotsJson)
+    );
+    if (!slotsForDate.includes(String(time))) {
+      return NextResponse.json(
+        { error: "Este horário não está disponível para a data selecionada." },
+        { status: 409 }
       );
     }
 
@@ -162,6 +182,13 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    await sendAdminPush({
+      title: "Novo agendamento",
+      body: `${clientName.trim()} marcou ${service.name} para ${formattedDate} às ${time}.`,
+      url: `/atendimento/${appointment.id}`,
+      tag: `appointment-${appointment.id}`,
+    });
+
     return NextResponse.json({
       appointment,
       message: "Agendamento confirmado com sucesso!",
@@ -227,6 +254,13 @@ export async function PATCH(req: NextRequest) {
         time: appointment.time,
         message: `⚠️ *Agendamento Desmarcado pela Cliente*\nCliente: ${appointment.clientName}\nProcedimento: ${appointment.serviceName}\nData: ${formattedDate} às ${appointment.time}\nMotivo: ${updated.cancelReason}`,
       },
+    });
+
+    await sendAdminPush({
+      title: "Agendamento cancelado",
+      body: `${appointment.clientName} cancelou ${appointment.serviceName} de ${formattedDate} às ${appointment.time}.`,
+      url: `/atendimento/${appointment.id}`,
+      tag: `appointment-${appointment.id}`,
     });
 
     return NextResponse.json({

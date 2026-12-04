@@ -23,6 +23,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { AnimatedModal } from "@/components/AnimatedModal";
+import { useNavigationLoader } from "@/components/NavigationLoader";
 
 interface AppointmentItem {
   id: number;
@@ -104,6 +105,11 @@ function AtendimentoDetailFallback() {
 
 function AtendimentoDetailContent() {
   const router = useRouter();
+  const { startNavigation } = useNavigationLoader();
+  const navigate = (href: string) => {
+    startNavigation();
+    router.push(href);
+  };
   const params = useParams();
   const rawId = Array.isArray(params?.id) ? params.id[0] : params?.id;
   const appointmentId = Number(rawId);
@@ -291,7 +297,7 @@ function AtendimentoDetailContent() {
     try {
       const res = await fetch("/api/admin", { cache: "no-store" });
       if (res.status === 401) {
-        router.push("/admin");
+        navigate("/admin");
         return;
       }
       const data = await res.json();
@@ -457,7 +463,7 @@ function AtendimentoDetailContent() {
           </p>
           <button
             type="button"
-            onClick={() => router.push("/admin")}
+            onClick={() => navigate("/admin")}
             className="w-full py-3.5 rounded-2xl bg-[#141519] text-white text-xs font-bold smooth-press cursor-pointer"
           >
             Voltar ao Painel Executivo
@@ -485,7 +491,10 @@ function AtendimentoDetailContent() {
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => router.back()}
+              onClick={() => {
+                startNavigation();
+                router.back();
+              }}
               aria-label="Voltar"
               className="w-9 h-9 -ml-1.5 rounded-full flex items-center justify-center text-[#111111] hover:bg-black/5 smooth-press cursor-pointer"
             >

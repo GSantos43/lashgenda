@@ -11,6 +11,7 @@ import {
   Trash2,
   CheckCheck,
 } from "lucide-react";
+import { useNavigationLoader } from "@/components/NavigationLoader";
 
 interface WhatsappEventItem {
   id: number;
@@ -36,6 +37,11 @@ interface AppointmentItem {
 
 export default function AdminNotificacoesPage() {
   const router = useRouter();
+  const { startNavigation } = useNavigationLoader();
+  const navigate = (href: string) => {
+    startNavigation();
+    router.push(href);
+  };
   const [loading, setLoading] = useState(true);
   const [events, setEvents] = useState<WhatsappEventItem[]>([]);
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
@@ -45,7 +51,7 @@ export default function AdminNotificacoesPage() {
     try {
       const res = await fetch("/api/admin", { cache: "no-store" });
       if (res.status === 401) {
-        router.push("/admin");
+        navigate("/admin");
         return;
       }
       const data = await res.json();
@@ -104,7 +110,7 @@ export default function AdminNotificacoesPage() {
 
     const apptId = resolveAppointmentId(ev);
     if (apptId) {
-      router.push(`/atendimento/${apptId}`);
+      navigate(`/atendimento/${apptId}`);
     }
   };
 
@@ -193,7 +199,7 @@ export default function AdminNotificacoesPage() {
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => router.push("/admin")}
+              onClick={() => navigate("/admin")}
               aria-label="Voltar"
               className="w-9 h-9 -ml-1.5 rounded-full flex items-center justify-center text-[#111111] hover:bg-black/5 smooth-press cursor-pointer"
             >

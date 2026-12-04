@@ -23,6 +23,7 @@ model StudioConfig {
   themeMode           String   @default("dark-rose") // "dark-rose", "light-rose", "gold-luxury"
   minAdvanceHours     Int      @default(2)
   availableSlotsJson  String   @default("[\"09:00\", \"10:30\", \"13:30\", \"15:00\", \"16:30\", \"18:00\", \"19:30\"]")
+  weeklySlotsJson     String   @default("{}")
   portfolioJson       String   @default("[\"https://images.unsplash.com/photo-1583001931096-959e9a1a6223?w=500&auto=format&fit=crop&q=80\",\"https://images.unsplash.com/photo-1512496015851-a90fb38ba796?w=500&auto=format&fit=crop&q=80\",\"https://images.unsplash.com/photo-1522337360788-8b13dee7a37e?w=500&auto=format&fit=crop&q=80\"]")
   whatsappMessageTemplate String @default("Olá! Gostaria de tirar uma dúvida sobre os procedimentos de extensão de cílios ✨")
   adminUsername       String   @default("isabele")
@@ -124,4 +125,14 @@ model WhatsappEvent {
   message       String
   read          Boolean  @default(false)
   createdAt     DateTime @default(now())
+}
+
+model PushSubscription {
+  id        Int      @id @default(autoincrement())
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  role      String   @default("admin")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }

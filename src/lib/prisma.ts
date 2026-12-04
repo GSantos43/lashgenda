@@ -5,7 +5,7 @@ const globalForPrisma = globalThis as unknown as {
   prismaSchemaVersion: number | undefined;
 };
 
-const PRISMA_SCHEMA_VERSION = 2;
+const PRISMA_SCHEMA_VERSION = 3;
 
 function getRuntimeDatabaseUrl(): string | undefined {
   const databaseUrl = process.env.DATABASE_URL;

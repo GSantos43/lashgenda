@@ -1,5 +1,6 @@
 import { NextResponse, connection } from "next/server";
 import { prisma, ensureSeedData } from "@/lib/prisma";
+import { parseSlots, parseWeeklySlots } from "@/lib/schedule";
 
 export async function GET() {
   await connection();
@@ -37,7 +38,8 @@ export async function GET() {
       badges: JSON.parse(config.badgesJson || "[]"),
       themeMode: config.themeMode,
       minAdvanceHours: config.minAdvanceHours,
-      availableSlots: JSON.parse(config.availableSlotsJson || "[]"),
+      availableSlots: parseSlots(config.availableSlotsJson),
+      weeklySlots: parseWeeklySlots(config.weeklySlotsJson),
       portfolio: JSON.parse(config.portfolioJson || "[]"),
       whatsappMessageTemplate: config.whatsappMessageTemplate,
     };

@@ -44,6 +44,8 @@ import {
 import { DatePicker } from "@/components/DatePicker";
 import { AnimatedModal } from "@/components/AnimatedModal";
 import { ScrollArea } from "@/components/ScrollArea";
+import { PushNotificationsControl } from "@/components/PushNotificationsControl";
+import { useNavigationLoader } from "@/components/NavigationLoader";
 
 interface PasskeyItem {
   id: string;
@@ -68,6 +70,7 @@ interface AdminConfig {
   themeMode: string;
   minAdvanceHours: number;
   availableSlots: string[];
+  weeklySlots: Record<string, string[]>;
   portfolio: string[];
   whatsappMessageTemplate: string;
   adminUsername: string;
@@ -199,6 +202,9 @@ const WEEKDAYS_SHORT_PT = [
   "Sábado",
 ];
 
+const MAX_CATALOG_IMAGE_SIZE_BYTES = 10 * 1024 * 1024;
+const MAX_CATALOG_IMAGE_SIZE_LABEL = "10 MB";
+
 function getTodayStr(): string {
   const now = new Date();
   return new Intl.DateTimeFormat("sv-SE", {
@@ -268,6 +274,11 @@ function AdminThumbImage({
 
 export default function AdminDashboardPage() {
   const router = useRouter();
+  const { startNavigation } = useNavigationLoader();
+  const navigate = (href: string) => {
+    startNavigation();
+    router.push(href);
+  };
   const pathname = usePathname();
   const dateInputRef = useRef<HTMLInputElement | null>(null);
   const [enterKey, setEnterKey] = useState(0);
@@ -408,6 +419,7 @@ export default function AdminDashboardPage() {
 
   // New slot & block inputs
   const [newSlotTime, setNewSlotTime] = useState("11:00");
+  const [selectedWeekday, setSelectedWeekday] = useState(1);
   const [newBlock, setNewBlock] = useState({
     date: "",
     type: "dia",
@@ -632,14 +644,25 @@ export default function AdminDashboardPage() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  const readImageFileAsDataUrl = (file: File): Promise<string> =>
-    new Promise((resolve, reject) => {
+  const readImageFileAsDataUrl = (file: File): Promise<string> => {
+    if (!file.type.startsWith("image/")) {
+      return Promise.reject(new Error("Selecione um arquivo de imagem válido."));
+    }
+
+    if (file.size > MAX_CATALOG_IMAGE_SIZE_BYTES) {
+      return Promise.reject(
+        new Error(`A imagem deve ter no máximo ${MAX_CATALOG_IMAGE_SIZE_LABEL}.`)
+      );
+    }
+
+    return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error("Falha ao ler imagem"));
       reader.onload = () => {
         const rawDataUrl = String(reader.result || "");
         const img = new Image();
-        img.onerror = () => resolve(rawDataUrl);
+        img.onerror = () =>
+          reject(new Error("Não foi possível processar esta imagem."));
         img.onload = () => {
           const maxDim = 900;
           let { width, height } = img;
@@ -657,7 +680,7 @@ export default function AdminDashboardPage() {
           canvas.height = height;
           const ctx = canvas.getContext("2d");
           if (!ctx) {
-            resolve(rawDataUrl);
+            reject(new Error("Não foi possível processar esta imagem."));
             return;
           }
           ctx.drawImage(img, 0, 0, width, height);
@@ -667,6 +690,7 @@ export default function AdminDashboardPage() {
       };
       reader.readAsDataURL(file);
     });
+  };
 
   const loadAdminData = async (deferAuthSwitch = false) => {
     try {
@@ -1352,6 +1376,30 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const getWeekdaySlots = (weekday: number) => {
+    if (!config) return [];
+    const key = String(weekday);
+    return Object.prototype.hasOwnProperty.call(config.weeklySlots, key)
+      ? config.weeklySlots[key]
+      : config.availableSlots;
+  };
+
+  const saveWeekdaySlots = (weekday: number, slots: string[]) => {
+    if (!config) return;
+    const weeklySlots = Object.fromEntries(
+      Array.from({ length: 7 }, (_, day) => [
+        String(day),
+        day === weekday ? slots : getWeekdaySlots(day),
+      ])
+    ) as Record<string, string[]>;
+
+    setConfig({ ...config, weeklySlots });
+    runAdminAction("update-weekly-slots", {
+      action: "update_config",
+      weeklySlots,
+    });
+  };
+
   const formatBRL = (v: number) =>
     new Intl.NumberFormat("pt-BR", {
       style: "currency",
@@ -1426,7 +1474,7 @@ export default function AdminDashboardPage() {
     const apptId = resolveNotificationAppointmentId(ev);
     if (apptId) {
       setShowNotificationsModal(false);
-      router.push(`/atendimento/${apptId}`);
+      navigate(`/atendimento/${apptId}`);
     }
   };
 
@@ -1562,7 +1610,7 @@ export default function AdminDashboardPage() {
             {/* Top-left back arrow button */}
             <button
               type="button"
-              onClick={() => router.push("/")}
+              onClick={() => navigate("/")}
               aria-label="Voltar para a Home"
               className="absolute top-4 left-4 w-9 h-9 rounded-full bg-[#FAF8F5] hover:bg-[#EFECE6] border border-[#E5E0D8] flex items-center justify-center text-[#111111] smooth-press cursor-pointer"
             >
@@ -1619,7 +1667,7 @@ export default function AdminDashboardPage() {
                     value={recoveryIdentifier}
                     onChange={(e) => setRecoveryIdentifier(e.target.value)}
                     placeholder="ex: seuemail@gmail.com ou usuário"
-                    className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-2xl px-4 py-3 text-sm font-medium text-[#111111] focus:outline-none focus:border-[#111111] transition-colors"
+                    className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-2xl px-4 py-3 text-base font-medium text-[#111111] focus:outline-none focus:border-[#111111] transition-colors"
                   />
                 </div>
 
@@ -1695,7 +1743,7 @@ export default function AdminDashboardPage() {
                     value={recoveryNewPassword}
                     onChange={(e) => setRecoveryNewPassword(e.target.value)}
                     placeholder="Digite a nova senha"
-                    className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-2xl px-4 py-3 text-sm font-medium text-[#111111] focus:outline-none focus:border-[#111111] transition-colors"
+                    className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-2xl px-4 py-3 text-base font-medium text-[#111111] focus:outline-none focus:border-[#111111] transition-colors"
                   />
                 </div>
 
@@ -1821,7 +1869,7 @@ export default function AdminDashboardPage() {
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="Digite seu usuário"
-                    className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-2xl px-4 py-3 text-sm font-medium text-[#111111] focus:outline-none focus:border-[#111111] transition-colors"
+                    className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-2xl px-4 py-3 text-base font-medium text-[#111111] focus:outline-none focus:border-[#111111] transition-colors"
                   />
                 </div>
 
@@ -1850,7 +1898,7 @@ export default function AdminDashboardPage() {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••"
-                    className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-2xl px-4 py-3 text-sm font-medium text-[#111111] focus:outline-none focus:border-[#111111] transition-colors"
+                    className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-2xl px-4 py-3 text-base font-medium text-[#111111] focus:outline-none focus:border-[#111111] transition-colors"
                   />
                 </div>
 
@@ -2989,6 +3037,7 @@ export default function AdminDashboardPage() {
           </div>
 
           <div className="flex items-center gap-2.5">
+            <PushNotificationsControl />
             {/* Toggle Value Cards Visibility (Eye Open / Closed) */}
             <button
               type="button"
@@ -3264,13 +3313,13 @@ export default function AdminDashboardPage() {
                               key={appt.id}
                               style={{ animationDelay: `${100 + idx * 45}ms` }}
                               onClick={() =>
-                                router.push(`/atendimento/${appt.id}`)
+                                navigate(`/atendimento/${appt.id}`)
                               }
                               role="button"
                               tabIndex={0}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter" || e.key === " ")
-                                  router.push(`/atendimento/${appt.id}`);
+                                  navigate(`/atendimento/${appt.id}`);
                               }}
                               className="p-4 rounded-[22px] bg-white shadow-[0_2px_12px_rgba(0,0,0,0.025)] flex items-center justify-between gap-3 cursor-pointer relative overflow-hidden animate-card smooth-card"
                             >
@@ -3327,13 +3376,13 @@ export default function AdminDashboardPage() {
                               key={appt.id}
                               style={{ animationDelay: `${160 + idx * 45}ms` }}
                               onClick={() =>
-                                router.push(`/atendimento/${appt.id}`)
+                                navigate(`/atendimento/${appt.id}`)
                               }
                               role="button"
                               tabIndex={0}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter" || e.key === " ")
-                                  router.push(`/atendimento/${appt.id}`);
+                                  navigate(`/atendimento/${appt.id}`);
                               }}
                               className="p-4 rounded-[22px] bg-white shadow-[0_2px_12px_rgba(0,0,0,0.025)] flex items-center justify-between gap-3 cursor-pointer relative overflow-hidden animate-card smooth-card"
                             >
@@ -3802,11 +3851,70 @@ export default function AdminDashboardPage() {
                   style={{ animationDelay: "50ms" }}
                 >
                   <h3 className="text-sm font-extrabold text-[#111111] uppercase tracking-wider">
-                    Horários Padrões do Dia
+                    Horários por Dia da Semana
                   </h3>
 
+                  <p className="text-[11px] leading-relaxed text-[#78716C]">
+                    Defina os horários de atendimento para cada dia. Deixe um dia sem horários para fechar a agenda nele.
+                  </p>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {WEEKDAYS_SHORT_PT.map((weekday, index) => {
+                      const daySlots = getWeekdaySlots(index);
+                      const isSelected = selectedWeekday === index;
+                      return (
+                        <button
+                          key={weekday}
+                          type="button"
+                          onClick={() => setSelectedWeekday(index)}
+                          className={`rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                            isSelected
+                              ? "border-[#141519] bg-[#141519] text-white"
+                              : "border-[#E5E0D8] bg-[#FAF8F5] text-[#111111] hover:bg-[#F4F1EC]"
+                          }`}
+                        >
+                          <span className="block text-xs font-extrabold">{weekday}</span>
+                          <span className={`block mt-0.5 text-[10px] font-semibold ${isSelected ? "text-white/70" : "text-[#78716C]"}`}>
+                            {daySlots.length === 0
+                              ? "Fechado"
+                              : `${daySlots.length} horário${daySlots.length === 1 ? "" : "s"}`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 rounded-xl bg-[#FAF8F5] border border-[#E5E0D8] px-3.5 py-3">
+                    <div>
+                      <p className="text-xs font-extrabold text-[#111111]">
+                        {WEEKDAYS_SHORT_PT[selectedWeekday]}
+                      </p>
+                      <p className="text-[10px] text-[#78716C]">
+                        {getWeekdaySlots(selectedWeekday).length === 0
+                          ? "Agenda fechada"
+                          : "Agenda aberta"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busyAction === "update-weekly-slots"}
+                      onClick={() => {
+                        const slots = getWeekdaySlots(selectedWeekday);
+                        saveWeekdaySlots(
+                          selectedWeekday,
+                          slots.length > 0 ? [] : config.availableSlots
+                        );
+                      }}
+                      className="px-3 py-2 rounded-lg bg-white border border-[#E5E0D8] text-[11px] font-extrabold text-[#111111] hover:bg-[#F4F1EC] cursor-pointer disabled:opacity-60"
+                    >
+                      {getWeekdaySlots(selectedWeekday).length === 0
+                        ? "Abrir dia"
+                        : "Fechar dia"}
+                    </button>
+                  </div>
+
                   <div className="flex flex-wrap gap-2">
-                    {config.availableSlots.map((slot) => (
+                    {getWeekdaySlots(selectedWeekday).map((slot) => (
                       <div
                         key={slot}
                         className="px-3.5 py-2 rounded-xl bg-[#F4F1EC] flex items-center gap-2 text-xs font-extrabold text-[#111111] smooth-press"
@@ -3816,14 +3924,10 @@ export default function AdminDashboardPage() {
                           type="button"
                           aria-label={`Remover horário ${slot}`}
                           onClick={() => {
-                            const updated = config.availableSlots.filter(
+                            const updated = getWeekdaySlots(selectedWeekday).filter(
                               (s) => s !== slot
                             );
-                            setConfig({ ...config, availableSlots: updated });
-                            runAdminAction("update-slots", {
-                              action: "update_config",
-                              availableSlots: updated,
-                            });
+                            saveWeekdaySlots(selectedWeekday, updated);
                           }}
                           className="text-[#78716C] hover:text-red-600 font-bold cursor-pointer"
                         >
@@ -3846,13 +3950,9 @@ export default function AdminDashboardPage() {
                       onClick={() => {
                         if (!newSlotTime) return;
                         const updated = Array.from(
-                          new Set([...config.availableSlots, newSlotTime])
+                          new Set([...getWeekdaySlots(selectedWeekday), newSlotTime])
                         ).sort();
-                        setConfig({ ...config, availableSlots: updated });
-                        runAdminAction("add-slot", {
-                          action: "update_config",
-                          availableSlots: updated,
-                        });
+                        saveWeekdaySlots(selectedWeekday, updated);
                       }}
                       className="px-4 py-2.5 rounded-xl bg-[#141519] hover:bg-zinc-800 text-white font-bold text-xs smooth-press cursor-pointer"
                     >
@@ -4336,13 +4436,13 @@ export default function AdminDashboardPage() {
                                 <div
                                   key={appt.id}
                                   onClick={() =>
-                                    router.push(`/atendimento/${appt.id}`)
+                                    navigate(`/atendimento/${appt.id}`)
                                   }
                                   role="button"
                                   tabIndex={0}
                                   onKeyDown={(e) => {
                                     if (e.key === "Enter" || e.key === " ")
-                                      router.push(`/atendimento/${appt.id}`);
+                                      navigate(`/atendimento/${appt.id}`);
                                   }}
                                   className="p-3.5 rounded-2xl bg-[#FAF8F5] hover:bg-[#F3EFEA] border border-[#EFECE6] flex items-center justify-between gap-3 cursor-pointer smooth-card"
                                 >
@@ -4805,7 +4905,7 @@ export default function AdminDashboardPage() {
 
                   <button
                     type="button"
-                    onClick={() => router.push("/")}
+                    onClick={() => navigate("/")}
                     className="py-2.5 px-2 rounded-xl bg-white border border-[#E5E0D8] hover:bg-[#F4F1EC] text-[#111111] text-[11px] font-bold flex items-center justify-center gap-1.5 smooth-press cursor-pointer"
                   >
                     <ExternalLink className="w-3.5 h-3.5 text-[#111111] shrink-0" />
@@ -5039,11 +5139,18 @@ export default function AdminDashboardPage() {
               </div>
 
               <div>
-                <label className="text-[10px] font-bold uppercase text-[#78716C] block mb-1">
+                <p
+                  id="service-image-label"
+                  className="text-[10px] font-bold uppercase text-[#78716C] mb-1.5"
+                >
                   Foto do Procedimento
-                </label>
-                <div className="flex items-center gap-3 p-2.5 rounded-xl bg-[#FAF8F5] border border-[#E5E0D8]">
-                  <div className="w-12 h-12 rounded-xl overflow-hidden bg-[#E5E0D8] border border-[#D6CFC5] shrink-0">
+                </p>
+                <div
+                  role="group"
+                  aria-labelledby="service-image-label"
+                  className="flex min-h-[82px] items-center gap-3.5 rounded-2xl border border-[#E5E0D8] bg-[#FAF8F5] p-3"
+                >
+                  <div className="h-14 w-14 shrink-0 overflow-hidden rounded-2xl border border-[#D6CFC5] bg-[#E5E0D8]">
                     {editingService.imageUrl ? (
                       <img
                         src={editingService.imageUrl}
@@ -5051,13 +5158,13 @@ export default function AdminDashboardPage() {
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center text-[10px] font-bold text-[#78716C]">
+                      <div className="flex h-full w-full items-center justify-center px-1 text-center text-[9px] font-bold leading-tight text-[#78716C]">
                         Sem foto
                       </div>
                     )}
                   </div>
-                  <div className="flex-1 min-w-0">
-                    <label className="inline-flex items-center justify-center px-3.5 py-2 rounded-xl bg-[#141519] hover:bg-zinc-800 text-white text-xs font-bold smooth-press cursor-pointer">
+                  <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
+                    <label className="inline-flex min-h-10 items-center justify-center rounded-xl bg-[#141519] px-3.5 py-2 text-xs font-bold text-white hover:bg-zinc-800 smooth-press cursor-pointer">
                       <span>Escolher Foto</span>
                       <input
                         type="file"
@@ -5072,16 +5179,21 @@ export default function AdminDashboardPage() {
                               ...editingService,
                               imageUrl: dataUrl,
                             });
-                          } catch {
-                            showToast("Não foi possível carregar a foto.");
+                          } catch (error) {
+                            showToast(
+                              error instanceof Error
+                                ? error.message
+                                : "Não foi possível carregar a foto."
+                            );
                           } finally {
                             e.target.value = "";
                           }
                         }}
                       />
                     </label>
-                    <p className="text-[10px] text-[#78716C] mt-1 truncate">
-                      Selecione uma imagem do seu dispositivo
+                    <p className="text-[10px] leading-tight text-[#78716C]">
+                      Galeria do dispositivo · até{" "}
+                      {MAX_CATALOG_IMAGE_SIZE_LABEL}
                     </p>
                   </div>
                 </div>
@@ -6079,7 +6191,7 @@ export default function AdminDashboardPage() {
             type="button"
             onClick={() => {
               setShowNotificationsModal(false);
-              router.push("/admin/notificacoes");
+              navigate("/admin/notificacoes");
             }}
             className="py-2.5 px-3 rounded-xl bg-[#141519] hover:bg-zinc-800 text-white text-xs font-bold smooth-press cursor-pointer"
           >

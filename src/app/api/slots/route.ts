@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, ensureSeedData } from "@/lib/prisma";
+import { parseSlots, parseWeeklySlots, slotsForWeekday, weekdayForDate } from "@/lib/schedule";
 
 
 function timeToMinutes(t: string): number {
@@ -19,7 +20,16 @@ export async function GET(req: NextRequest) {
     }
 
     const config = await prisma.studioConfig.findUnique({ where: { id: 1 } });
-    const allSlots: string[] = JSON.parse(config?.availableSlotsJson || "[]");
+    const weekday = weekdayForDate(date);
+    if (weekday === null) {
+      return NextResponse.json({ error: "Data inválida" }, { status: 400 });
+    }
+    const defaultSlots = parseSlots(config?.availableSlotsJson);
+    const allSlots = slotsForWeekday(
+      parseWeeklySlots(config?.weeklySlotsJson),
+      weekday,
+      defaultSlots
+    );
     const minAdvanceHours = config?.minAdvanceHours ?? 1;
 
     const blocks = await prisma.scheduleBlock.findMany({
@@ -32,6 +42,15 @@ export async function GET(req: NextRequest) {
         date,
         isFullDayBlocked: true,
         blockReason: fullDayBlock.reason || "Agenda fechada neste dia",
+        slots: [],
+      });
+    }
+
+    if (allSlots.length === 0) {
+      return NextResponse.json({
+        date,
+        isFullDayBlocked: true,
+        blockReason: "Não há atendimento neste dia da semana.",
         slots: [],
       });
     }

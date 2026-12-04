@@ -8,6 +8,7 @@ import {
   Share2,
   Loader2,
 } from "lucide-react";
+import { useNavigationLoader } from "@/components/NavigationLoader";
 
 interface StudioConfig {
   studioName: string;
@@ -77,6 +78,11 @@ const WHATSAPP_BUTTON_STYLE = {
 
 export default function LinktreeHomePage() {
   const router = useRouter();
+  const { startNavigation } = useNavigationLoader();
+  const navigate = (href: string) => {
+    startNavigation();
+    router.push(href);
+  };
   const pathname = usePathname();
   const [loading, setLoading] = useState(true);
   const [navigatingTo, setNavigatingTo] = useState<string | null>(null);
@@ -201,7 +207,7 @@ export default function LinktreeHomePage() {
       return;
     }
 
-    router.push(item.url);
+    navigate(item.url);
     setTimeout(() => setNavigatingTo(null), 500);
   };
 
@@ -383,7 +389,7 @@ export default function LinktreeHomePage() {
           {/* Website / Painel Admin */}
           <button
             type="button"
-            onClick={() => router.push("/admin")}
+            onClick={() => navigate("/admin")}
             aria-label="Painel Administrativo"
             className="w-9 h-9 rounded-lg bg-[#FCEEEF] hover:bg-[#18181B] text-[#18181B] hover:text-[#FAF7F2] border border-[#C5A880]/35 flex items-center justify-center smooth-press"
           >

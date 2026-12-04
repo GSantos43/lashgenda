@@ -8,6 +8,12 @@ import {
   verifyAuthenticationResponse,
 } from "@simplewebauthn/server";
 import { prisma, ensureSeedData, normalizePhone } from "@/lib/prisma";
+import {
+  normalizeSlots,
+  normalizeWeeklySlots,
+  parseSlots,
+  parseWeeklySlots,
+} from "@/lib/schedule";
 
 export interface StoredPasskey {
   id: string;
@@ -31,6 +37,43 @@ const ATTEMPT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 const CHALLENGE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const RECOVERY_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const MAX_SERVICE_IMAGE_BYTES = 10 * 1024 * 1024;
+
+function getBase64ByteLength(base64: string): number {
+  const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+  return Math.floor((base64.length * 3) / 4) - padding;
+}
+
+function validateServiceImageUrl(value: unknown): {
+  imageUrl?: string;
+  error?: string;
+} {
+  if (value === undefined || value === null || value === "") {
+    return { imageUrl: "" };
+  }
+
+  if (typeof value !== "string") {
+    return { error: "A foto do procedimento é inválida." };
+  }
+
+  const imageUrl = value.trim();
+  const dataUrlMatch = /^data:image\/(?:avif|gif|jpe?g|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(
+    imageUrl
+  );
+
+  if (dataUrlMatch) {
+    if (getBase64ByteLength(dataUrlMatch[1]) > MAX_SERVICE_IMAGE_BYTES) {
+      return { error: "A foto do procedimento deve ter no máximo 10 MB." };
+    }
+    return { imageUrl };
+  }
+
+  if (imageUrl.startsWith("/") || /^https?:\/\//i.test(imageUrl)) {
+    return { imageUrl };
+  }
+
+  return { error: "A foto do procedimento deve ser uma imagem válida." };
+}
 
 const globalForRateLimit = globalThis as unknown as {
   __adminLoginAttempts?: Map<string, LoginAttemptRecord>;
@@ -201,6 +244,7 @@ interface FullStudioConfigRow {
   themeMode: string;
   minAdvanceHours: number;
   availableSlotsJson: string;
+  weeklySlotsJson: string;
   portfolioJson: string;
   whatsappMessageTemplate: string;
   adminUsername: string;
@@ -334,7 +378,8 @@ export async function GET(req: NextRequest) {
         ? {
             ...config,
             badges: JSON.parse(config.badgesJson || "[]"),
-            availableSlots: JSON.parse(config.availableSlotsJson || "[]"),
+            availableSlots: parseSlots(config.availableSlotsJson),
+            weeklySlots: parseWeeklySlots(config.weeklySlotsJson),
             portfolio: JSON.parse(config.portfolioJson || "[]"),
             requirePasskey2FA: activeRequire2FA,
             adminRequirePasskey2FA: Boolean(config.requirePasskey2FA),
@@ -970,6 +1015,41 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (action === "save_push_subscription") {
+      const subscription = body.subscription as {
+        endpoint?: unknown;
+        keys?: { p256dh?: unknown; auth?: unknown };
+      };
+      const endpoint = String(subscription?.endpoint || "");
+      const p256dh = String(subscription?.keys?.p256dh || "");
+      const auth = String(subscription?.keys?.auth || "");
+
+      try {
+        const url = new URL(endpoint);
+        if (url.protocol !== "https:" || !p256dh || !auth) throw new Error();
+      } catch {
+        return NextResponse.json(
+          { error: "Inscrição de notificação inválida." },
+          { status: 400 }
+        );
+      }
+
+      await prisma.pushSubscription.upsert({
+        where: { endpoint },
+        create: { endpoint, p256dh, auth, role: authRole },
+        update: { p256dh, auth, role: authRole },
+      });
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === "remove_push_subscription") {
+      const endpoint = String(body.endpoint || "");
+      if (endpoint) {
+        await prisma.pushSubscription.deleteMany({ where: { endpoint } });
+      }
+      return NextResponse.json({ success: true });
+    }
+
     if (action === "passkey_register_options") {
       const config = await getStudioConfigRow();
       if (!config) {
@@ -1285,6 +1365,7 @@ export async function POST(req: NextRequest) {
         themeMode,
         minAdvanceHours,
         availableSlots,
+        weeklySlots,
         portfolio,
         whatsappMessageTemplate,
         adminUsername,
@@ -1330,8 +1411,15 @@ export async function POST(req: NextRequest) {
               ? minAdvanceHours
               : current?.minAdvanceHours,
           availableSlotsJson: Array.isArray(availableSlots)
-            ? JSON.stringify(availableSlots.slice().sort())
+            ? JSON.stringify(normalizeSlots(availableSlots))
             : current?.availableSlotsJson,
+          weeklySlotsJson:
+            weeklySlots !== undefined
+              ? JSON.stringify(
+                  normalizeWeeklySlots(weeklySlots) ??
+                    parseWeeklySlots(current?.weeklySlotsJson)
+                )
+              : current?.weeklySlotsJson,
           portfolioJson: Array.isArray(portfolio)
             ? JSON.stringify(portfolio)
             : current?.portfolioJson,
@@ -1402,11 +1490,36 @@ export async function POST(req: NextRequest) {
 
     // Services CRUD
     if (action === "save_service") {
-      const { id, name, category, description, price, duration, imageUrl, featured, active, order } =
-        body.service;
+      if (!body.service || typeof body.service !== "object") {
+        return NextResponse.json(
+          { error: "Dados do procedimento inválidos." },
+          { status: 400 }
+        );
+      }
+
+      const {
+        id,
+        name,
+        category,
+        description,
+        price,
+        duration,
+        imageUrl,
+        featured,
+        active,
+        order,
+      } = body.service;
       if (!name || price === undefined) {
         return NextResponse.json(
           { error: "Nome e preço do serviço são obrigatórios." },
+          { status: 400 }
+        );
+      }
+
+      const imageValidation = validateServiceImageUrl(imageUrl);
+      if (imageValidation.error) {
+        return NextResponse.json(
+          { error: imageValidation.error },
           { status: 400 }
         );
       }
@@ -1420,7 +1533,7 @@ export async function POST(req: NextRequest) {
             description: description || "",
             price: Number(price),
             duration: duration || "1h 30min",
-            imageUrl: imageUrl || "",
+            imageUrl: imageValidation.imageUrl || "",
             featured: Boolean(featured),
             active: active !== undefined ? Boolean(active) : true,
             order: Number(order || 0),
@@ -1434,7 +1547,7 @@ export async function POST(req: NextRequest) {
             description: description || "",
             price: Number(price),
             duration: duration || "1h 30min",
-            imageUrl: imageUrl || "",
+            imageUrl: imageValidation.imageUrl || "",
             featured: Boolean(featured),
             active: active !== undefined ? Boolean(active) : true,
             order: Number(order || 0),

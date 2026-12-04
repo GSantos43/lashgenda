@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans, Geist_Mono } from "next/font/google";
+import { Suspense } from "react";
+import { NavigationLoader } from "@/components/NavigationLoader";
 import "./globals.css";
 
 const jakartaSans = Plus_Jakarta_Sans({
@@ -45,7 +47,9 @@ export default function RootLayout({
       className={`${jakartaSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col bg-[#FAF8F5] text-[#111111] selection:bg-[#EADCE0] selection:text-[#111111]">
-        {children}
+        <Suspense fallback={children}>
+          <NavigationLoader>{children}</NavigationLoader>
+        </Suspense>
       </body>
     </html>
   );

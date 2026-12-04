@@ -22,6 +22,28 @@ Para desenvolvimento, depois de configurar o banco:
 npx prisma migrate dev
 ```
 
+## Notificações do PWA
+
+As notificações reais de aparelho são enviadas para quem as ativar no painel
+administrativo. Gere as chaves uma única vez e adicione estes valores ao `.env`
+local e ao provedor de hospedagem:
+
+```bash
+npx web-push generate-vapid-keys
+```
+
+```env
+NEXT_PUBLIC_VAPID_PUBLIC_KEY="<publicKey gerada>"
+VAPID_PUBLIC_KEY="<publicKey gerada>"
+VAPID_PRIVATE_KEY="<privateKey gerada>"
+VAPID_SUBJECT="mailto:contato@seudominio.com"
+```
+
+No Safari de iPhone/iPad (iOS/iPadOS 16.4+), a profissional deve abrir o site,
+usar **Compartilhar → Adicionar à Tela de Início**, abrir o ícone instalado e só
+então tocar no sino riscado do painel para permitir as notificações. Em abas
+comuns do Safari no iPhone/iPad, a Apple não permite o pedido de permissão.
+
 First, run the development server:
 
 ```bash

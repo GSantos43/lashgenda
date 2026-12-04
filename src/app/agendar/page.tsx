@@ -32,6 +32,7 @@ import {
 import { DatePicker } from "@/components/DatePicker";
 import { AnimatedModal } from "@/components/AnimatedModal";
 import { ScrollArea } from "@/components/ScrollArea";
+import { useNavigationLoader } from "@/components/NavigationLoader";
 
 interface StudioConfig {
   studioName: string;
@@ -303,6 +304,11 @@ function formatPhoneMask(val: string): string {
 
 function AgendarContent() {
   const router = useRouter();
+  const { startNavigation } = useNavigationLoader();
+  const navigate = (href: string) => {
+    startNavigation();
+    router.push(href);
+  };
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const dateInputRef = useRef<HTMLInputElement | null>(null);
@@ -852,7 +858,7 @@ function AgendarContent() {
                 type="button"
                 onClick={() => {
                   resetBookingState();
-                  router.push("/");
+                  navigate("/");
                 }}
                 aria-label="Voltar"
                 className="w-8 h-8 -ml-1.5 rounded-full flex items-center justify-center text-[#111111] hover:bg-black/5 smooth-press cursor-pointer"
@@ -1724,7 +1730,7 @@ function AgendarContent() {
               type="button"
               onClick={() => {
                 setShowServicePicker(false);
-                router.push("/catalogo");
+                navigate("/catalogo");
               }}
               className="w-full py-3 rounded-2xl bg-[#F3EFEA] hover:bg-[#E7E2DA] text-[#111111] text-xs font-bold smooth-press cursor-pointer shrink-0"
             >
