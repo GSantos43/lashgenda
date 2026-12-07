@@ -319,6 +319,7 @@ function AgendarContent() {
     setBookingSuccess(null);
     setShowReviewModal(false);
     setBookingError("");
+    setSelectedServiceId(searchParams.get("serviceId") || "");
     setSelectedDate("");
     setSelectedTime("");
     setClientName("");
@@ -412,6 +413,48 @@ function AgendarContent() {
   const [cancelingId, setCancelingId] = useState<number | null>(null);
   const [confirmCancelClientAppt, setConfirmCancelClientAppt] =
     useState<ClientAppointment | null>(null);
+  const [editingAppointment, setEditingAppointment] = useState<ClientAppointment | null>(null);
+  const [editDate, setEditDate] = useState("");
+  const [editTime, setEditTime] = useState("");
+  const [editSlots, setEditSlots] = useState<SlotItem[]>([]);
+  const [editLoading, setEditLoading] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState("");
+
+  useEffect(() => {
+    if (!editingAppointment || !editDate) return;
+    const controller = new AbortController();
+    fetch(`/api/slots?date=${encodeURIComponent(editDate)}`, { signal: controller.signal, cache: "no-store" })
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Erro ao consultar horários.");
+        setEditSlots(data.slots || []);
+        setEditError(data.isFullDayBlocked ? data.blockReason : "");
+      })
+      .catch((err) => { if (!controller.signal.aborted) setEditError(err.message || "Erro ao consultar horários."); })
+      .finally(() => { if (!controller.signal.aborted) setEditLoading(false); });
+    return () => controller.abort();
+  }, [editingAppointment, editDate]);
+
+  const saveReschedule = async () => {
+    if (!editingAppointment || !editDate || !editTime) return;
+    setEditSaving(true);
+    setEditError("");
+    try {
+      const res = await fetch("/api/appointments", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: editingAppointment.id, clientPhone: lookupPhone, date: editDate, time: editTime }),
+      });
+      const data = await res.json();
+      if (!res.ok) { setEditError(data.error || "Não foi possível alterar o horário."); return; }
+      setLookupResults((prev) => prev?.map((item) => item.id === editingAppointment.id ? data.appointment : item) || []);
+      setEditingAppointment(null);
+      fetchSlotsForDate(selectedDate);
+    } catch {
+      setEditError("Não foi possível alterar o horário. Tente novamente.");
+    } finally { setEditSaving(false); }
+  };
 
   // Load initial studio & services data
   useEffect(() => {
@@ -432,12 +475,7 @@ function AgendarContent() {
           ) {
             setSelectedServiceId(querySrvId);
           } else {
-            const classic = data.services.find((s: ServiceItem) =>
-              s.name.toLowerCase().includes("clássico")
-            );
-            setSelectedServiceId(
-              String(classic ? classic.id : data.services[0].id)
-            );
+            setSelectedServiceId("");
           }
         }
         if (searchParams.get("consultar") === "1") {
@@ -1157,25 +1195,25 @@ function AgendarContent() {
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div className="w-14 h-14 rounded-2xl overflow-hidden bg-[#D8C5CA] shrink-0 shadow-sm">
-                      <img
+                      {selectedService && <img
                         src={
                           selectedService?.imageUrl ||
                           "https://images.unsplash.com/photo-1508214751196-bcfd4ca60f91?w=400&auto=format&fit=crop&q=80"
                         }
                         alt={selectedService?.name || "Procedimento"}
                         className="w-full h-full object-cover"
-                      />
+                      />}
                     </div>
                     <div className="min-w-0">
                       <span className="block text-[10px] font-bold uppercase tracking-[0.08em] text-[#7D6B70]">
-                        PROCEDIMENTO ESCOLHIDO
+                        {selectedService ? "PROCEDIMENTO ESCOLHIDO" : "PROCEDIMENTO"}
                       </span>
                       <h2 className="text-[16px] font-extrabold text-[#111111] truncate leading-snug mt-0.5">
-                        {selectedService?.name || "Clássico Fio a Fio"}
+                        {selectedService?.name || "Escolha o procedimento"}
                       </h2>
-                      <p className="text-[13px] font-semibold text-[#3F3A3C]">
-                        {formatBRL(selectedService?.price ?? 190)}
-                      </p>
+                      {selectedService && <p className="text-[13px] font-semibold text-[#3F3A3C]">
+                        {formatBRL(selectedService.price)}
+                      </p>}
                     </div>
                   </div>
 
@@ -1185,7 +1223,7 @@ function AgendarContent() {
                       e.stopPropagation();
                       setShowServicePicker(true);
                     }}
-                    aria-label="Trocar procedimento"
+                    aria-label={selectedService ? "Trocar procedimento" : "Escolher procedimento"}
                     className="w-10 h-10 rounded-full bg-white text-[#111111] flex items-center justify-center shrink-0 shadow-sm smooth-press cursor-pointer"
                   >
                     <Pencil className="w-4 h-4 stroke-[2.2]" />
@@ -1960,6 +1998,16 @@ function AgendarContent() {
                         </span>
                       </div>
 
+                      <button type="button" onClick={() => {
+                        setEditingAppointment(item);
+                        setEditDate(item.date);
+                        setEditTime("");
+                        setEditError("");
+                        setEditSlots([]);
+                        setEditLoading(true);
+                      }} className="w-full py-3.5 px-4 rounded-2xl bg-[#141519] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer">
+                        <Pencil className="w-4 h-4" /> Editar horário
+                      </button>
                       <button
                         type="button"
                         disabled={cancelingId === item.id}
@@ -1974,6 +2022,20 @@ function AgendarContent() {
                 )}
               </ScrollArea>
             )}
+      </AnimatedModal>
+
+      <AnimatedModal open={Boolean(editingAppointment)} onClose={() => { if (!editSaving) setEditingAppointment(null); }} roundedClass="rounded-[32px]">
+        <h3 className="text-base font-extrabold">Editar horário</h3>
+        <p className="text-xs text-[#78716C]">Escolha uma nova data e um horário disponível para {editingAppointment?.serviceName}.</p>
+        <DatePicker variant="input" title="Nova data" value={editDate} minDate={todayMinDate} onChange={(date) => { if (date !== editDate) { setEditDate(date); setEditTime(""); setEditError(""); setEditSlots([]); setEditLoading(true); } }} />
+        <label htmlFor="reschedule-time" className="block text-xs font-bold">Novo horário</label>
+        <select id="reschedule-time" value={editTime} onChange={(e) => setEditTime(e.target.value)} disabled={editLoading} className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-sm">
+          <option value="">{editLoading ? "Carregando horários..." : "Escolha um horário"}</option>
+          {editSlots.filter((slot) => slot.available).map((slot) => <option key={slot.time} value={slot.time}>{slot.time}</option>)}
+        </select>
+        {!editLoading && editDate && editSlots.length > 0 && !editSlots.some((slot) => slot.available) && <p className="text-xs text-[#78716C]">Nenhum horário disponível nesta data.</p>}
+        {editError && <p role="alert" className="text-xs text-red-600">{editError}</p>}
+        <button type="button" disabled={!editTime || editLoading || editSaving} onClick={saveReschedule} className="w-full py-3.5 rounded-2xl bg-[#141519] text-white text-xs font-bold disabled:opacity-50 cursor-pointer">{editSaving ? "Salvando..." : "Salvar alteração"}</button>
       </AnimatedModal>
 
       {/* ==================== MODAL: CONFIRMAR DESMARCAÇÃO PELA CLIENTE ==================== */}

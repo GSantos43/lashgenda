@@ -3,8 +3,8 @@ import type { MetadataRoute } from "next";
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: "/",
-    name: "Bella Lash | Agendamento Online",
-    short_name: "Bella Lash",
+    name: "BelleLash | Agendamento Online",
+    short_name: "BelleLash",
     description: "Agende seus procedimentos de extensão de cílios online.",
     start_url: "/",
     scope: "/",

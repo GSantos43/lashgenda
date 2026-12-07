@@ -16,10 +16,10 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Bella Lash | Extensão de Cílios & Agendamento Online",
+  title: "BelleLash | Extensão de Cílios & Agendamento Online",
   description:
     "Agende seu procedimento de extensão de cílios online, confira nosso catálogo de técnicas e fale direto pelo WhatsApp.",
-  applicationName: "Bella Lash",
+  applicationName: "BelleLash",
   manifest: "/manifest.webmanifest",
   icons: {
     icon: "/pwa-icon.svg",
@@ -27,7 +27,7 @@ export const metadata: Metadata = {
   },
   appleWebApp: {
     capable: true,
-    title: "Bella Lash",
+    title: "BelleLash",
     statusBarStyle: "default",
   },
 };

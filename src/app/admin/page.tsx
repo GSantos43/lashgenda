@@ -724,12 +724,6 @@ export default function AdminDashboardPage() {
         setBlocks(data.blocks || []);
         setBlockedClients(data.blockedClients || []);
         setWhatsappEvents(data.whatsappEvents || []);
-        if (data.services?.length > 0 && !manualAppt.serviceId) {
-          setManualAppt((prev) => ({
-            ...prev,
-            serviceId: String(data.services[0].id),
-          }));
-        }
       }
     } catch (err) {
       console.error("Erro ao carregar admin:", err);
@@ -2048,7 +2042,7 @@ export default function AdminDashboardPage() {
   );
 
   const firstName = (config?.professionalName || "Camila").split(" ")[0];
-  const shortStudioTitle = (config?.studioName || "Bella Lash")
+  const shortStudioTitle = (config?.studioName || "BelleLash")
     .replace(/^Studio\s+/i, "")
     .trim();
 
@@ -3434,7 +3428,7 @@ export default function AdminDashboardPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setManualAppt((prev) => ({ ...prev, date: agendaDate }));
+                  setManualAppt((prev) => ({ ...prev, date: agendaDate, serviceId: "" }));
                   setShowManualModal(true);
                 }}
                 className="py-4 px-4 rounded-[20px] bg-[#141519] hover:bg-zinc-800 text-white font-bold text-[14px] flex items-center justify-center gap-2 shadow-md smooth-press cursor-pointer"
@@ -5785,6 +5779,7 @@ export default function AdminDashboardPage() {
                   }
                   className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-xs font-bold text-[#111111]"
                 >
+                  <option value="" disabled>Escolha o procedimento</option>
                   {services.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name} — {formatBRL(s.price)}
@@ -6038,7 +6033,7 @@ export default function AdminDashboardPage() {
 
               <button
                 type="button"
-                disabled={busyAction === "manual-appt"}
+                disabled={busyAction === "manual-appt" || !manualAppt.serviceId}
                 onClick={() =>
                   runAdminAction(
                     "manual-appt",

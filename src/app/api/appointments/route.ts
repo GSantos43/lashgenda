@@ -202,6 +202,46 @@ export async function POST(req: NextRequest) {
   }
 }
 
+export async function PUT(req: NextRequest) {
+  try {
+    const { id, clientPhone, date, time } = await req.json();
+    const phone = typeof clientPhone === "string" ? normalizePhone(clientPhone) : "";
+    const parsedDate = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(`${date}T12:00:00Z`) : new Date(NaN);
+    if (!Number.isInteger(Number(id)) || Number(id) <= 0 || phone.length < 10 || phone.length > 11 || !Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date || typeof time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      return NextResponse.json({ error: "Informe uma data e horário válidos." }, { status: 400 });
+    }
+    const result = await prisma.$transaction(async (tx) => {
+      const appointment = await tx.appointment.findUnique({ where: { id: Number(id) } });
+      if (!appointment || appointment.clientPhone !== phone) return { error: "Agendamento não encontrado para este número de WhatsApp.", status: 404 };
+      if (appointment.status !== "agendado") return { error: "Este agendamento já foi cancelado ou concluído.", status: 409 };
+      const config = await tx.studioConfig.findUnique({ where: { id: 1 } });
+      const slots = slotsForWeekday(parseWeeklySlots(config?.weeklySlotsJson), weekdayForDate(date)!, parseSlots(config?.availableSlotsJson));
+      const now = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date()).split(" ");
+      const minutes = (value: string) => { const [h, m] = value.split(":").map(Number); return h * 60 + m; };
+      if (!slots.includes(time) || date < now[0] || (date === now[0] && minutes(time) < minutes(now[1]) + (config?.minAdvanceHours ?? 1) * 60)) return { error: "Este horário não está disponível.", status: 409 };
+      const blocks = await tx.scheduleBlock.findMany({ where: { date } });
+      if (blocks.some((block) => block.type === "dia" || (block.type === "horario" && minutes(time) >= minutes(block.startTime) && minutes(time) < minutes(block.endTime)))) return { error: "Este horário está bloqueado.", status: 409 };
+      const occupied = await tx.appointment.findFirst({ where: { id: { not: appointment.id }, date, time, status: { in: ["agendado", "concluido"] } } });
+      if (occupied) return { error: "Este horário acabou de ser reservado. Escolha outro.", status: 409 };
+      if (date === appointment.date && time === appointment.time) return { error: "Escolha um horário diferente do atual.", status: 400 };
+      const updated = await tx.appointment.update({ where: { id: appointment.id }, data: { date, time } });
+      await tx.whatsappEvent.create({ data: { type: "remarcacao_cliente", appointmentId: appointment.id, clientName: appointment.clientName, clientPhone: phone, serviceName: appointment.serviceName, date, time, message: `📅 *Horário alterado pela cliente*\nCliente: ${appointment.clientName}\nProcedimento: ${appointment.serviceName}\nDe: ${appointment.date.split("-").reverse().join("/")} às ${appointment.time}\nPara: ${date.split("-").reverse().join("/")} às ${time}` } });
+      return { appointment: updated };
+    });
+    if ("error" in result) return NextResponse.json({ error: result.error }, { status: result.status });
+    await sendAdminPush({
+      title: "Horário alterado",
+      body: `${result.appointment.clientName} remarcou ${result.appointment.serviceName} para ${date.split("-").reverse().join("/")} às ${time}.`,
+      url: `/atendimento/${result.appointment.id}`,
+      tag: `appointment-${result.appointment.id}`,
+    }).catch((error) => console.error("Falha ao notificar remarcação:", error));
+    return NextResponse.json(result);
+  } catch (error) {
+    console.error("Error in PUT /api/appointments:", error);
+    return NextResponse.json({ error: "Não foi possível alterar o horário. Tente novamente." }, { status: 500 });
+  }
+}
+
 export async function PATCH(req: NextRequest) {
   try {
     const body = await req.json();

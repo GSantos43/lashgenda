@@ -284,7 +284,7 @@ export default function AdminNotificacoesPage() {
                       {!isRead && (
                         <span className="w-2 h-2 rounded-full bg-[#10B981] shrink-0" />
                       )}
-                      {(!isRead || ev.type === "cancelamento_cliente") && (
+                      {(!isRead || ev.type === "cancelamento_cliente" || ev.type === "remarcacao_cliente") && (
                         <span
                           className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-full ${
                             ev.type === "cancelamento_cliente"
@@ -292,9 +292,7 @@ export default function AdminNotificacoesPage() {
                               : "bg-emerald-100 text-emerald-700"
                           }`}
                         >
-                          {ev.type === "cancelamento_cliente"
-                            ? "Desmarcado"
-                            : "Novo Agendamento"}
+                          {ev.type === "cancelamento_cliente" ? "Desmarcado" : ev.type === "remarcacao_cliente" ? "Horário alterado" : "Novo Agendamento"}
                         </span>
                       )}
                       <span className="text-[10px] font-semibold text-[#A8A29E]">
