@@ -84,7 +84,7 @@ export async function ensureSeedData() {
       create: {
         id: 1,
         studioName: "Isabele Lash",
-        professionalName: "Camila Andrade",
+        professionalName: "",
         tagline: "Especialista em Extensão de Cílios & Olhar Marcante ✨",
         bio: "Transformando olhares com técnicas personalizadas, fios tecnológicos de alta retenção e máximo conforto. Atendimento exclusivo com hora marcada.",
         address: "Av. Paulista, 1000 - Sala 402, Jardins - São Paulo/SP",
@@ -117,7 +117,7 @@ export async function ensureSeedData() {
           "https://images.unsplash.com/photo-1522337360788-8b13dee7a37e?w=600&auto=format&fit=crop&q=80",
         ]),
         whatsappMessageTemplate:
-          "Olá Camila! Vim pelo seu link da bio e gostaria de tirar uma dúvida sobre os procedimentos de cílios ✨",
+          "Olá! Vim pelo seu link da bio e gostaria de tirar uma dúvida sobre os procedimentos de cílios ✨",
         adminUsername: "isabele",
         adminPassword: "Deus2006.",
       },

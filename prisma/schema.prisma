@@ -11,7 +11,7 @@ datasource db {
 model StudioConfig {
   id                  Int      @id @default(1)
   studioName          String   @default("Isabele Lash")
-  professionalName    String   @default("Camila Andrade")
+  professionalName    String   @default("")
   tagline             String   @default("Especialista em Extensão de Cílios & Olhar Marcante ✨")
   bio                 String   @default("Realçando sua beleza natural com técnicas exclusivas, saúde ocular e durabilidade impecável.")
   address             String   @default("Av. Paulista, 1000 - Sala 402, Jardins - São Paulo/SP")

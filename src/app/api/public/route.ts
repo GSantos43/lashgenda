@@ -27,7 +27,7 @@ export async function GET() {
     const safeConfig = {
       id: config.id,
       studioName: config.studioName,
-      professionalName: config.professionalName,
+      professionalName: config.professionalName.trim() || "Isabele",
       tagline: config.tagline,
       bio: config.bio,
       address: config.address,

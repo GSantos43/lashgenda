@@ -2041,7 +2041,7 @@ export default function AdminDashboardPage() {
     0
   );
 
-  const firstName = (config?.professionalName || "Camila").split(" ")[0];
+  const firstName = (config?.professionalName?.trim() || config?.adminUsername?.trim() || username.trim() || "Isabele").split(" ")[0];
   const shortStudioTitle = (config?.studioName || "BelleLash")
     .replace(/^Studio\s+/i, "")
     .trim();
