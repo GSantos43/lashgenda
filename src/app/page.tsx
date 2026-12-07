@@ -85,6 +85,8 @@ export default function LinktreeHomePage() {
   };
   const pathname = usePathname();
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   const [navigatingTo, setNavigatingTo] = useState<string | null>(null);
   const [config, setConfig] = useState<StudioConfig | null>(null);
   const [links, setLinks] = useState<LinkItem[]>([]);
@@ -153,20 +155,27 @@ export default function LinktreeHomePage() {
 
   useEffect(() => {
     async function loadData() {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 20000);
       try {
         setLoading(true);
-        const res = await fetch("/api/public", { cache: "no-store" });
+        setLoadError(false);
+        const res = await fetch("/api/public", { cache: "no-store", signal: controller.signal });
+        if (!res.ok) throw new Error("Não foi possível carregar os dados do estúdio.");
         const data = await res.json();
+        if (!data.config || !Array.isArray(data.links)) throw new Error("Resposta inválida do servidor.");
         if (data.config) setConfig(data.config);
         if (data.links) setLinks(data.links);
       } catch (err) {
         console.error("Erro ao carregar Linktree:", err);
+        setLoadError(true);
       } finally {
+        clearTimeout(timeout);
         setLoading(false);
       }
     }
     loadData();
-  }, []);
+  }, [retryCount]);
 
   const getWhatsAppUrl = (customText?: string) => {
     const rawPhone = (config?.whatsapp || "5577988350460").replace(/\D/g, "");
@@ -264,6 +273,18 @@ export default function LinktreeHomePage() {
               />
             ))}
           </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-[#18181B] flex items-center justify-center px-5">
+        <main role="alert" className="w-full max-w-[440px] rounded-2xl bg-[#FAF7F2] p-8 text-center space-y-4">
+          <h1 className="text-lg font-bold text-[#18181B]">Não foi possível carregar a página</h1>
+          <p className="text-sm text-[#57534E]">Estamos com dificuldade para carregar as informações do estúdio. Tente novamente em instantes.</p>
+          <button type="button" onClick={() => setRetryCount((count) => count + 1)} className="w-full rounded-xl bg-[#18181B] py-3 text-sm font-semibold text-white cursor-pointer">Tentar novamente</button>
         </main>
       </div>
     );
