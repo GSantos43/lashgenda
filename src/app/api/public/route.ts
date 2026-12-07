@@ -41,7 +41,11 @@ export async function GET() {
       availableSlots: parseSlots(config.availableSlotsJson),
       weeklySlots: parseWeeklySlots(config.weeklySlotsJson),
       portfolio: JSON.parse(config.portfolioJson || "[]"),
-      whatsappMessageTemplate: config.whatsappMessageTemplate,
+      whatsappMessageTemplate:
+        config.whatsappMessageTemplate ===
+        "Olá Camila! Vim pelo seu link da bio e gostaria de tirar uma dúvida sobre os procedimentos de cílios ✨"
+          ? "Olá! Vim pelo seu link da bio e gostaria de tirar uma dúvida sobre os procedimentos de cílios ✨"
+          : config.whatsappMessageTemplate,
     };
 
     return NextResponse.json({
