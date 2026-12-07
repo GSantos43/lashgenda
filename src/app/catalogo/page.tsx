@@ -155,7 +155,7 @@ export default function CatalogoPage() {
         : rawPhone;
     const fullPhone = phone.startsWith("55") ? phone : `55${phone}`;
     const text = encodeURIComponent(
-      `Olá! Estava vendo o catálogo do ${config?.studioName || "estúdio"} e gostaria de saber mais sobre o procedimento: *${serviceName}* ✨`
+      `Olá ${config?.professionalName?.trim() || "Isabele"} ! Estava vendo o catálogo e gostaria de saber mais sobre o procedimento: *${serviceName}* ✨`
     );
     return `https://api.whatsapp.com/send?phone=${fullPhone}&text=${text}`;
   };
