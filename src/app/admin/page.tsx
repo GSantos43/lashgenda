@@ -288,6 +288,7 @@ export default function AdminDashboardPage() {
   }, [pathname]);
 
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [adminLoadError, setAdminLoadError] = useState("");
   const [authenticated, setAuthenticated] = useState(false);
   const [userRole, setUserRole] = useState<"admin" | "superadmin">("admin");
   const [superTab, setSuperTab] = useState<
@@ -693,15 +694,21 @@ export default function AdminDashboardPage() {
   };
 
   const loadAdminData = async (deferAuthSwitch = false) => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20000);
+    setAdminLoadError("");
     try {
-      const res = await fetch("/api/admin", { cache: "no-store" });
+      const res = await fetch("/api/admin", { cache: "no-store", signal: controller.signal });
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
         setAuthenticated(false);
         setHasPasskeysConfigured(Boolean(data?.hasPasskeys));
         setHasRecoveryEmailConfigured(Boolean(data?.hasRecoveryEmail));
         setMaskedRecoveryEmail(String(data?.maskedRecoveryEmail || ""));
-        return;
+        return false;
+      }
+      if (!res.ok || !data.authenticated || !data.config) {
+        throw new Error("Não foi possível carregar os dados do painel.");
       }
       if (data.authenticated) {
         if (!deferAuthSwitch) {
@@ -725,9 +732,13 @@ export default function AdminDashboardPage() {
         setBlockedClients(data.blockedClients || []);
         setWhatsappEvents(data.whatsappEvents || []);
       }
+      return true;
     } catch (err) {
       console.error("Erro ao carregar admin:", err);
+      setAdminLoadError("Não foi possível carregar o painel. Verifique sua conexão e tente novamente.");
+      return false;
     } finally {
+      clearTimeout(timeout);
       setCheckingAuth(false);
     }
   };
@@ -940,7 +951,11 @@ export default function AdminDashboardPage() {
         setLoginAnimStage("exiting");
 
         setTimeout(async () => {
-          await dataPromise;
+          const loaded = await dataPromise;
+          if (!loaded) {
+            setLoginAnimStage("idle");
+            return;
+          }
           setBottomTab("inicio");
           setEnterKey((k) => k + 1);
           setAuthenticated(true);
@@ -1573,6 +1588,18 @@ export default function AdminDashboardPage() {
               ))}
             </div>
           </nav>
+        </div>
+      </div>
+    );
+  }
+
+  if (adminLoadError && !config) {
+    return (
+      <div className="min-h-dvh bg-[#FAF8F5] flex items-center justify-center p-5">
+        <div role="alert" className="w-full max-w-[380px] rounded-[28px] border border-[#E5E0D8] bg-white p-6 text-center space-y-4">
+          <h1 className="text-lg font-extrabold text-[#111111]">Não foi possível carregar o painel</h1>
+          <p className="text-sm text-[#78716C]">{adminLoadError}</p>
+          <button type="button" onClick={() => { setCheckingAuth(true); void loadAdminData(); }} className="w-full rounded-2xl bg-[#141519] py-3 text-sm font-bold text-white cursor-pointer">Tentar novamente</button>
         </div>
       </div>
     );
