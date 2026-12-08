@@ -737,7 +737,10 @@ export default function AdminDashboardPage() {
               data.config.superAdminPasskeys.length > 0)
         );
         setHasRecoveryEmailConfigured(
-          Boolean(data.config?.smtpUser && data.config?.smtpPass)
+          Boolean(
+            data.hasRecoveryEmail ??
+              (data.config?.smtpUser && data.config?.smtpPass)
+          )
         );
         setLinks(data.links || []);
         setServices(data.services || []);

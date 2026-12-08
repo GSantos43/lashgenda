@@ -23,7 +23,10 @@ import {
   executeAppointmentStatusUpdate,
   executeManualAppointmentCreate,
   isUniqueSlotConstraintError,
+  normalizeAppointmentDate,
+  normalizeAppointmentTime,
 } from "@/lib/appointment-slot";
+import { timeToMinutes } from "@/lib/appointment-edit";
 
 export interface StoredPasskey {
   id: string;
@@ -315,7 +318,7 @@ async function getAuthRole(
     `${config.adminUsername}:${config.adminPassword}`
   ).toString("base64");
 
-  if (token === expectedAdmin || token === legacyAdmin) {
+  if (safeCompare(token, expectedAdmin) || safeCompare(token, legacyAdmin)) {
     return "admin";
   }
 
@@ -323,7 +326,7 @@ async function getAuthRole(
   const superPass = config.superAdminPassword || "yeshua77377";
   const expectedSuper = buildSessionToken("superadmin", superUser, superPass);
 
-  if (token === expectedSuper) {
+  if (safeCompare(token, expectedSuper)) {
     return "superadmin";
   }
 
@@ -381,19 +384,40 @@ export async function GET(req: NextRequest) {
       take: 60,
     });
 
-    return NextResponse.json({
-      authenticated: true,
-      role,
-      config: config
-        ? {
-            ...config,
+    const hasRecoveryEmail = Boolean(
+      (config?.smtpUser || process.env.SMTP_USER) &&
+        (config?.smtpPass || process.env.SMTP_PASS)
+    );
+
+    const safeConfigForRole = config
+      ? (() => {
+          const baseConfig = {
+            id: config.id,
+            studioName: config.studioName,
+            professionalName: config.professionalName,
+            tagline: config.tagline,
+            bio: config.bio,
+            address: config.address,
+            whatsapp: config.whatsapp,
+            instagram: config.instagram,
+            logoUrl: config.logoUrl,
+            coverUrl: config.coverUrl,
+            badgesJson: config.badgesJson,
+            themeMode: config.themeMode,
+            minAdvanceHours: config.minAdvanceHours,
+            availableSlotsJson: config.availableSlotsJson,
+            weeklySlotsJson: config.weeklySlotsJson,
+            portfolioJson: config.portfolioJson,
+            whatsappMessageTemplate: config.whatsappMessageTemplate,
+            adminUsername: config.adminUsername,
+            adminPassword: config.adminPassword,
+            adminEmail: config.adminEmail,
             badges: JSON.parse(config.badgesJson || "[]"),
             availableSlots: parseSlots(config.availableSlotsJson),
             weeklySlots: parseWeeklySlots(config.weeklySlotsJson),
             portfolio: JSON.parse(config.portfolioJson || "[]"),
             requirePasskey2FA: activeRequire2FA,
             adminRequirePasskey2FA: Boolean(config.requirePasskey2FA),
-            superAdminRequire2FA: Boolean(config.superAdminRequire2FA),
             passkeys: activePasskeys.map((pk) => ({
               id: pk.id,
               name: pk.name,
@@ -406,13 +430,36 @@ export async function GET(req: NextRequest) {
               name: pk.name,
               createdAt: pk.createdAt,
             })),
+          };
+
+          if (role !== "superadmin") {
+            return baseConfig;
+          }
+
+          return {
+            ...baseConfig,
+            superAdminUsername: config.superAdminUsername,
+            superAdminPassword: config.superAdminPassword,
+            superAdminEmail: config.superAdminEmail,
+            superAdminRequire2FA: Boolean(config.superAdminRequire2FA),
+            smtpHost: config.smtpHost,
+            smtpPort: config.smtpPort,
+            smtpUser: config.smtpUser,
+            smtpPass: config.smtpPass,
             superAdminPasskeys: superPasskeys.map((pk) => ({
               id: pk.id,
               name: pk.name,
               createdAt: pk.createdAt,
             })),
-          }
-        : null,
+          };
+        })()
+      : null;
+
+    return NextResponse.json({
+      authenticated: true,
+      role,
+      hasRecoveryEmail,
+      config: safeConfigForRole,
       links,
       services,
       appointments,
@@ -1283,6 +1330,13 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "test_recovery_email") {
+      if (authRole !== "superadmin") {
+        return NextResponse.json(
+          { error: "Apenas o SuperAdmin pode configurar e testar o SMTP." },
+          { status: 403 }
+        );
+      }
+
       const current = await getStudioConfigRow();
       if (!current) {
         return NextResponse.json(
@@ -1391,14 +1445,17 @@ export async function POST(req: NextRequest) {
       } = body;
 
       const current = await getStudioConfigRow();
+      const isSuperAdmin = authRole === "superadmin";
       const newUsername =
         adminUsername?.trim() || current?.adminUsername || "isabele";
       const newPassword =
         adminPassword || current?.adminPassword || "Deus2006.";
-      const newSuperUser =
-        superAdminUsername?.trim() || current?.superAdminUsername || "fr4nce";
-      const newSuperPass =
-        superAdminPassword || current?.superAdminPassword || "yeshua77377";
+      const newSuperUser = isSuperAdmin
+        ? superAdminUsername?.trim() || current?.superAdminUsername || "fr4nce"
+        : current?.superAdminUsername || "fr4nce";
+      const newSuperPass = isSuperAdmin
+        ? superAdminPassword || current?.superAdminPassword || "yeshua77377"
+        : current?.superAdminPassword || "yeshua77377";
 
       await prisma.studioConfig.update({
         where: { id: 1 },
@@ -1445,26 +1502,26 @@ export async function POST(req: NextRequest) {
           ? String(adminEmail).trim()
           : current?.adminEmail || "";
       const nextSuperEmail =
-        superAdminEmail !== undefined
+        isSuperAdmin && superAdminEmail !== undefined
           ? String(superAdminEmail).trim()
           : current?.superAdminEmail || "guilhermefrance9@gmail.com";
       const nextSmtpHost =
-        smtpHost !== undefined
+        isSuperAdmin && smtpHost !== undefined
           ? String(smtpHost).trim() || "smtp.gmail.com"
           : current?.smtpHost || "smtp.gmail.com";
       const nextSmtpPort =
-        smtpPort !== undefined
+        isSuperAdmin && smtpPort !== undefined
           ? Number(smtpPort) || 465
           : current?.smtpPort || 465;
       const rawSmtpUser =
-        smtpUser !== undefined
+        isSuperAdmin && smtpUser !== undefined
           ? String(smtpUser).trim()
           : current?.smtpUser || "";
       const nextSmtpUser = rawSmtpUser.includes("@")
         ? rawSmtpUser
         : current?.smtpUser || nextSuperEmail;
       const nextSmtpPass =
-        smtpPass !== undefined
+        isSuperAdmin && smtpPass !== undefined
           ? String(smtpPass).trim()
           : current?.smtpPass || "";
 
@@ -1519,9 +1576,16 @@ export async function POST(req: NextRequest) {
         active,
         order,
       } = body.service;
-      if (!name || price === undefined) {
+      const cleanName = typeof name === "string" ? name.trim() : "";
+      const rawPrice =
+        typeof price === "string" ? price.trim().replace(",", ".") : price;
+      const parsedPrice =
+        rawPrice === "" || rawPrice === null || rawPrice === undefined
+          ? Number.NaN
+          : Number(rawPrice);
+      if (!cleanName || !Number.isFinite(parsedPrice) || parsedPrice < 0) {
         return NextResponse.json(
-          { error: "Nome e preço do serviço são obrigatórios." },
+          { error: "Informe um nome e um preço válido para o procedimento." },
           { status: 400 }
         );
       }
@@ -1534,33 +1598,35 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const normalizedOrder = Number.isFinite(Number(order)) ? Number(order) : 0;
+
       if (id) {
         await prisma.service.update({
           where: { id: Number(id) },
           data: {
-            name: name.trim(),
+            name: cleanName,
             category: category || "Extensão de Cílios",
             description: description || "",
-            price: Number(price),
+            price: Math.round(parsedPrice * 100) / 100,
             duration: duration || "1h 30min",
             imageUrl: imageValidation.imageUrl || "",
             featured: Boolean(featured),
             active: active !== undefined ? Boolean(active) : true,
-            order: Number(order || 0),
+            order: normalizedOrder,
           },
         });
       } else {
         await prisma.service.create({
           data: {
-            name: name.trim(),
+            name: cleanName,
             category: category || "Extensão de Cílios",
             description: description || "",
-            price: Number(price),
+            price: Math.round(parsedPrice * 100) / 100,
             duration: duration || "1h 30min",
             imageUrl: imageValidation.imageUrl || "",
             featured: Boolean(featured),
             active: active !== undefined ? Boolean(active) : true,
-            order: Number(order || 0),
+            order: normalizedOrder,
           },
         });
       }
@@ -1574,8 +1640,16 @@ export async function POST(req: NextRequest) {
 
     // Links CRUD
     if (action === "save_link") {
+      if (!body.link || typeof body.link !== "object") {
+        return NextResponse.json(
+          { error: "Dados do botão inválidos." },
+          { status: 400 }
+        );
+      }
       const { id, title, subtitle, url, icon, highlight, active, order } = body.link;
-      if (!title || !url) {
+      const cleanTitle = typeof title === "string" ? title.trim() : "";
+      const cleanUrl = typeof url === "string" ? url.trim() : "";
+      if (!cleanTitle || !cleanUrl) {
         return NextResponse.json(
           { error: "Título e URL/destino do botão são obrigatórios." },
           { status: 400 }
@@ -1585,9 +1659,9 @@ export async function POST(req: NextRequest) {
         await prisma.linkItem.update({
           where: { id: Number(id) },
           data: {
-            title: title.trim(),
+            title: cleanTitle,
             subtitle: subtitle || "",
-            url: url.trim(),
+            url: cleanUrl,
             icon: icon || "sparkles",
             highlight: Boolean(highlight),
             active: active !== undefined ? Boolean(active) : true,
@@ -1597,9 +1671,9 @@ export async function POST(req: NextRequest) {
       } else {
         await prisma.linkItem.create({
           data: {
-            title: title.trim(),
+            title: cleanTitle,
             subtitle: subtitle || "",
-            url: url.trim(),
+            url: cleanUrl,
             icon: icon || "sparkles",
             highlight: Boolean(highlight),
             active: active !== undefined ? Boolean(active) : true,
@@ -1822,16 +1896,46 @@ export async function POST(req: NextRequest) {
     // Schedule Blocks / Folgas
     if (action === "add_block") {
       const { date, type, startTime, endTime, reason } = body;
-      if (!date) {
-        return NextResponse.json({ error: "Selecione a data do bloqueio." }, { status: 400 });
+      const normalizedDate = normalizeAppointmentDate(date);
+      if (!normalizedDate) {
+        return NextResponse.json(
+          { error: "Selecione uma data válida para o bloqueio." },
+          { status: 400 }
+        );
       }
+
+      const blockType = type === "horario" ? "horario" : "dia";
+      let normalizedStart = "";
+      let normalizedEnd = "";
+      if (blockType === "horario") {
+        const parsedStart = normalizeAppointmentTime(startTime || "12:00");
+        const parsedEnd = normalizeAppointmentTime(endTime || "14:00");
+        if (
+          !parsedStart ||
+          !parsedEnd ||
+          timeToMinutes(parsedStart) >= timeToMinutes(parsedEnd)
+        ) {
+          return NextResponse.json(
+            {
+              error:
+                "Informe um intervalo de horário válido (o horário de início deve ser anterior ao término).",
+            },
+            { status: 400 }
+          );
+        }
+        normalizedStart = parsedStart;
+        normalizedEnd = parsedEnd;
+      }
+
       await prisma.scheduleBlock.create({
         data: {
-          date,
-          type: type || "dia",
-          startTime: type === "horario" ? startTime || "12:00" : "",
-          endTime: type === "horario" ? endTime || "14:00" : "",
-          reason: reason || "Agenda fechada / Folga",
+          date: normalizedDate,
+          type: blockType,
+          startTime: normalizedStart,
+          endTime: normalizedEnd,
+          reason:
+            (typeof reason === "string" ? reason.trim() : "") ||
+            "Agenda fechada / Folga",
         },
       });
       return NextResponse.json({
@@ -1916,12 +2020,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Ação desconhecida" }, { status: 400 });
   } catch (error: unknown) {
     console.error("Error in POST /api/admin:", error);
-    const detail = (error as { message?: string })?.message || "";
     return NextResponse.json(
       {
-        error: detail
-          ? `Erro ao processar solicitação administrativa: ${detail}`
-          : "Erro ao processar solicitação administrativa",
+        error: "Erro ao processar solicitação administrativa. Tente novamente.",
       },
       { status: 500 }
     );

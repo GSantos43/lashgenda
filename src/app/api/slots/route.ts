@@ -1,12 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, ensureSeedData } from "@/lib/prisma";
 import { parseSlots, parseWeeklySlots, slotsForWeekday, weekdayForDate } from "@/lib/schedule";
-
-
-function timeToMinutes(t: string): number {
-  const [h, m] = (t || "00:00").split(":").map(Number);
-  return (h || 0) * 60 + (m || 0);
-}
+import { getBrazilNowParts, timeToMinutes } from "@/lib/appointment-edit";
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -64,20 +59,8 @@ export async function GET(req: NextRequest) {
 
     const bookedTimes = new Set(appointments.map((a) => a.time));
 
-    // Calculate current date/time in Brazil timezone (-03:00)
-    const now = new Date();
-    const brFormatter = new Intl.DateTimeFormat("sv-SE", {
-      timeZone: "America/Sao_Paulo",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
-    const parts = brFormatter.format(now).split(" ");
-    const todayStr = parts[0];
-    const currentTimeStr = parts[1];
+    // Calculate current date/time in Brazil timezone (-03:00) with 00:xx midnight normalization
+    const { date: todayStr, time: currentTimeStr } = getBrazilNowParts();
     const currentMinutes = timeToMinutes(currentTimeStr);
 
     if (date < todayStr) {

@@ -16,8 +16,13 @@ function configureWebPush() {
 
   if (!publicKey || !privateKey) return false;
 
-  setVapidDetails(subject, publicKey, privateKey);
-  return true;
+  try {
+    setVapidDetails(subject, publicKey, privateKey);
+    return true;
+  } catch (error) {
+    console.error("Configuração VAPID inválida para Web Push:", error);
+    return false;
+  }
 }
 
 /**
@@ -30,7 +35,18 @@ export async function sendAdminPush(message: PushMessage) {
     return;
   }
 
-  const subscriptions = await prisma.pushSubscription.findMany();
+  let subscriptions: Array<{
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+  }>;
+  try {
+    subscriptions = await prisma.pushSubscription.findMany();
+  } catch (error) {
+    console.error("Falha ao buscar inscrições de Web Push:", error);
+    return;
+  }
+
   const payload = JSON.stringify(message);
 
   await Promise.all(

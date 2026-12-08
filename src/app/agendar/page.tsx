@@ -327,9 +327,18 @@ function AgendarContent() {
     setSelectedServiceId(searchParams.get("serviceId") || "");
     setSelectedDate("");
     setSelectedTime("");
+    setSlots([]);
+    setIsFullDayBlocked(false);
+    setBlockReason("");
     setClientName("");
     setClientPhone("");
     setClientAddress("");
+    setAddressStreetQuery("");
+    setAddressNumber("");
+    setAddressComplement("");
+    setAddressVerifiedBase(null);
+    setGeoSuggestions([]);
+    setShowGeoDropdown(false);
     setClientNotes("");
   };
 
@@ -339,14 +348,14 @@ function AgendarContent() {
   }, [pathname, searchParams]);
 
   useEffect(() => {
-    const handlePageShow = () => {
-      resetBookingState();
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        resetBookingState();
+      }
     };
     window.addEventListener("pageshow", handlePageShow);
-    window.addEventListener("popstate", handlePageShow);
     return () => {
       window.removeEventListener("pageshow", handlePageShow);
-      window.removeEventListener("popstate", handlePageShow);
     };
   }, []);
 
@@ -393,6 +402,7 @@ function AgendarContent() {
   const [clientNotes, setClientNotes] = useState<string>("");
 
   // Slots loading state
+  const slotsAbortRef = useRef<AbortController | null>(null);
   const [loadingSlots, setLoadingSlots] = useState<boolean>(false);
   const [slots, setSlots] = useState<SlotItem[]>([]);
   const [isFullDayBlocked, setIsFullDayBlocked] = useState<boolean>(false);
@@ -570,12 +580,24 @@ function AgendarContent() {
   // Load slots whenever selectedDate changes
   const fetchSlotsForDate = async (dateStr: string) => {
     if (!dateStr) return;
+    slotsAbortRef.current?.abort();
+    const controller = new AbortController();
+    slotsAbortRef.current = controller;
     try {
       setLoadingSlots(true);
-      const res = await fetch(`/api/slots?date=${dateStr}`, {
+      const res = await fetch(`/api/slots?date=${encodeURIComponent(dateStr)}`, {
         cache: "no-store",
+        signal: controller.signal,
       });
       const data = await res.json();
+      if (controller.signal.aborted) return;
+      if (!res.ok) {
+        setIsFullDayBlocked(true);
+        setBlockReason(data.error || "Erro ao consultar horários disponíveis.");
+        setSlots([]);
+        setSelectedTime("");
+        return;
+      }
       setIsFullDayBlocked(Boolean(data.isFullDayBlocked));
       setBlockReason(data.blockReason || "");
       const loadedSlots: SlotItem[] = data.slots || [];
@@ -596,9 +618,16 @@ function AgendarContent() {
         return firstAvail ? firstAvail.time : "";
       });
     } catch (err) {
+      if (controller.signal.aborted) return;
       console.error("Erro ao buscar horários:", err);
+      setIsFullDayBlocked(true);
+      setBlockReason("Erro de conexão ao buscar horários. Tente novamente.");
+      setSlots([]);
+      setSelectedTime("");
     } finally {
-      setLoadingSlots(false);
+      if (!controller.signal.aborted) {
+        setLoadingSlots(false);
+      }
     }
   };
 
@@ -606,6 +635,9 @@ function AgendarContent() {
     if (selectedDate) {
       fetchSlotsForDate(selectedDate);
     }
+    return () => {
+      slotsAbortRef.current?.abort();
+    };
   }, [selectedDate]);
 
   const selectedService = services.find(
@@ -871,22 +903,22 @@ function AgendarContent() {
     }
   };
 
-  const handleCancelAppointment = async (id: number) => {
+  const handleCancelAppointment = async (appt: ClientAppointment) => {
     try {
-      setCancelingId(id);
+      setCancelingId(appt.id);
       const res = await fetch("/api/appointments", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          id,
-          clientPhone: lookupPhone,
+          id: appt.id,
+          clientPhone: appt.clientPhone || lookupPhone,
           cancelReason: "Desmarcado pela cliente na consulta online",
         }),
       });
       const data = await res.json();
       if (res.ok) {
         setLookupResults((prev) =>
-          prev ? prev.filter((item) => item.id !== id) : []
+          prev ? prev.filter((item) => item.id !== appt.id) : []
         );
         fetchSlotsForDate(selectedDate);
       } else {
@@ -894,6 +926,7 @@ function AgendarContent() {
       }
     } catch (err) {
       console.error(err);
+      alert("Erro de conexão ao desmarcar horário. Tente novamente.");
     } finally {
       setCancelingId(null);
     }
@@ -1742,9 +1775,9 @@ function AgendarContent() {
                   </span>
 
                   <span className="flex items-center gap-1.5 text-[16px] font-extrabold">
-                    <span>
-                      {formatBRLShort(selectedService?.price ?? 190)}
-                    </span>
+                    {selectedService && (
+                      <span>{formatBRLShort(selectedService.price)}</span>
+                    )}
                     <ArrowRight className="w-4 h-4 stroke-[2.5]" />
                   </span>
                 </button>
@@ -2324,7 +2357,7 @@ function AgendarContent() {
                 type="button"
                 disabled={cancelingId === confirmCancelClientAppt.id}
                 onClick={async () => {
-                  await handleCancelAppointment(confirmCancelClientAppt.id);
+                  await handleCancelAppointment(confirmCancelClientAppt);
                   setConfirmCancelClientAppt(null);
                 }}
                 className="w-full py-4 px-5 rounded-[18px] bg-red-600 hover:bg-red-700 text-white font-bold text-[14px] flex items-center justify-center gap-2 shadow-md smooth-press disabled:opacity-60 cursor-pointer"

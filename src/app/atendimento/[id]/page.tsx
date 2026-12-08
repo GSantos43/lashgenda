@@ -415,12 +415,14 @@ function AtendimentoDetailContent() {
       });
       const data = await res.json();
       if (res.ok) {
+        const nextCancelReason = newStatus === "cancelado" ? cancelReason : "";
         setAppointment((prev) =>
           prev
             ? {
                 ...prev,
                 status: newStatus,
-                cancelReason: cancelReason || prev.cancelReason,
+                cancelReason: nextCancelReason,
+                canceledBy: newStatus === "cancelado" ? "profissional" : "",
               }
             : null
         );
@@ -430,7 +432,8 @@ function AtendimentoDetailContent() {
               ? {
                   ...item,
                   status: newStatus,
-                  cancelReason: cancelReason || item.cancelReason,
+                  cancelReason: nextCancelReason,
+                  canceledBy: newStatus === "cancelado" ? "profissional" : "",
                 }
               : item
           )
@@ -445,6 +448,7 @@ function AtendimentoDetailContent() {
       }
     } catch (err) {
       console.error(err);
+      showToast("Erro de conexão ao atualizar o status.", true);
     } finally {
       setBusyAction(null);
     }
@@ -724,8 +728,17 @@ function AtendimentoDetailContent() {
             <button
               type="button"
               onClick={() => {
-                startNavigation();
-                router.back();
+                const hasSameOriginHistory =
+                  typeof window !== "undefined" &&
+                  window.history.length > 1 &&
+                  Boolean(document.referrer) &&
+                  document.referrer.startsWith(window.location.origin);
+                if (hasSameOriginHistory) {
+                  startNavigation();
+                  router.back();
+                } else {
+                  navigate("/admin");
+                }
               }}
               aria-label="Voltar"
               className="w-9 h-9 -ml-1.5 rounded-full flex items-center justify-center text-[#111111] hover:bg-black/5 smooth-press cursor-pointer"
@@ -967,6 +980,7 @@ function AtendimentoDetailContent() {
           >
             <button
               type="button"
+              disabled={!appointment.clientPhone?.replace(/\D/g, "")}
               onClick={() =>
                 openWhatsAppClient(
                   appointment.clientPhone,
@@ -978,7 +992,7 @@ function AtendimentoDetailContent() {
                   })
                 )
               }
-              className="w-full py-4 px-5 rounded-[20px] bg-[#059669] hover:bg-[#047857] text-[#D8F3DC] font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm smooth-press cursor-pointer"
+              className="w-full py-4 px-5 rounded-[20px] bg-[#059669] hover:bg-[#047857] text-[#D8F3DC] font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm smooth-press cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <svg
                 viewBox="0 0 24 24"

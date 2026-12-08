@@ -4,7 +4,9 @@ import { sendAdminPush } from "@/lib/web-push";
 import { parseSlots, parseWeeklySlots, slotsForWeekday, weekdayForDate } from "@/lib/schedule";
 import {
   executeAppointmentEdit,
+  getBrazilNowParts,
   parseAppointmentEditInput,
+  timeToMinutes,
 } from "@/lib/appointment-edit";
 import {
   ACTIVE_APPOINTMENT_STATUSES,
@@ -127,6 +129,25 @@ export async function POST(req: NextRequest) {
         };
       }
 
+      const { date: todayStr, time: nowTimeStr } = getBrazilNowParts();
+      const minAdvanceHours = config?.minAdvanceHours ?? 1;
+      const slotMin = timeToMinutes(normalizedTime);
+      if (normalizedDate < todayStr) {
+        return {
+          error: "Esta data já passou. Por favor, selecione outra data.",
+          status: 409,
+        };
+      }
+      if (
+        normalizedDate === todayStr &&
+        slotMin < timeToMinutes(nowTimeStr) + minAdvanceHours * 60
+      ) {
+        return {
+          error: "Este horário já encerrou. Por favor, escolha outro horário.",
+          status: 409,
+        };
+      }
+
       // Check if schedule is blocked
       const blocks = await tx.scheduleBlock.findMany({
         where: { date: normalizedDate },
@@ -139,13 +160,12 @@ export async function POST(req: NextRequest) {
         };
       }
 
-      const [slotH, slotM] = normalizedTime.split(":").map(Number);
-      const slotMin = (slotH || 0) * 60 + (slotM || 0);
       const periodBlocked = blocks.some((b) => {
-        if (b.type !== "horario") return false;
-        const [sh, sm] = b.startTime.split(":").map(Number);
-        const [eh, em] = b.endTime.split(":").map(Number);
-        return slotMin >= sh * 60 + sm && slotMin < eh * 60 + em;
+        if (b.type !== "horario" || !b.startTime || !b.endTime) return false;
+        return (
+          slotMin >= timeToMinutes(b.startTime) &&
+          slotMin < timeToMinutes(b.endTime)
+        );
       });
 
       if (periodBlocked) {
@@ -222,7 +242,9 @@ export async function POST(req: NextRequest) {
       body: `${clientName.trim()} marcou ${service.name} para ${formattedDate} às ${normalizedTime}.`,
       url: `/atendimento/${appointment.id}`,
       tag: `appointment-${appointment.id}`,
-    });
+    }).catch((error) =>
+      console.error("Falha ao notificar novo agendamento:", error)
+    );
 
     return NextResponse.json({
       appointment,
@@ -346,53 +368,78 @@ export async function PATCH(req: NextRequest) {
     }
 
     const normalizedPhone = normalizePhone(clientPhone);
-    const appointment = await prisma.appointment.findUnique({
-      where: { id: Number(id) },
-    });
-
-    if (!appointment || appointment.clientPhone !== normalizedPhone) {
+    const appointmentId = Number(id);
+    if (!Number.isInteger(appointmentId) || appointmentId <= 0) {
       return NextResponse.json(
-        { error: "Agendamento não encontrado para este número de WhatsApp." },
-        { status: 404 }
-      );
-    }
-
-    if (appointment.status !== "agendado") {
-      return NextResponse.json(
-        { error: "Este agendamento já foi cancelado ou concluído." },
+        { error: "Agendamento inválido." },
         { status: 400 }
       );
     }
 
-    const updated = await prisma.appointment.update({
-      where: { id: appointment.id },
-      data: {
-        status: "cancelado",
-        cancelReason: (cancelReason || "Cancelado pela cliente via site").trim(),
-        canceledBy: "cliente",
-      },
+    const cancelResult = await prisma.$transaction(async (tx) => {
+      const appointment = await tx.appointment.findUnique({
+        where: { id: appointmentId },
+      });
+
+      if (!appointment || appointment.clientPhone !== normalizedPhone) {
+        return {
+          error: "Agendamento não encontrado para este número de WhatsApp.",
+          status: 404,
+        };
+      }
+
+      if (appointment.status !== "agendado") {
+        return {
+          error: "Este agendamento já foi cancelado ou concluído.",
+          status: 400,
+        };
+      }
+
+      const updated = await tx.appointment.update({
+        where: { id: appointment.id },
+        data: {
+          status: "cancelado",
+          cancelReason: (
+            cancelReason || "Cancelado pela cliente via site"
+          ).trim(),
+          canceledBy: "cliente",
+        },
+      });
+
+      const formattedDate = appointment.date.split("-").reverse().join("/");
+      await tx.whatsappEvent.create({
+        data: {
+          type: "cancelamento_cliente",
+          appointmentId: appointment.id,
+          clientName: appointment.clientName,
+          clientPhone: appointment.clientPhone,
+          serviceName: appointment.serviceName,
+          date: appointment.date,
+          time: appointment.time,
+          message: `⚠️ *Agendamento Desmarcado pela Cliente*\nCliente: ${appointment.clientName}\nProcedimento: ${appointment.serviceName}\nData: ${formattedDate} às ${appointment.time}\nMotivo: ${updated.cancelReason}`,
+        },
+      });
+
+      return { appointment, updated, formattedDate };
     });
 
-    const formattedDate = appointment.date.split("-").reverse().join("/");
-    await prisma.whatsappEvent.create({
-      data: {
-        type: "cancelamento_cliente",
-        appointmentId: appointment.id,
-        clientName: appointment.clientName,
-        clientPhone: appointment.clientPhone,
-        serviceName: appointment.serviceName,
-        date: appointment.date,
-        time: appointment.time,
-        message: `⚠️ *Agendamento Desmarcado pela Cliente*\nCliente: ${appointment.clientName}\nProcedimento: ${appointment.serviceName}\nData: ${formattedDate} às ${appointment.time}\nMotivo: ${updated.cancelReason}`,
-      },
-    });
+    if ("error" in cancelResult) {
+      return NextResponse.json(
+        { error: cancelResult.error },
+        { status: cancelResult.status }
+      );
+    }
+
+    const { appointment, updated, formattedDate } = cancelResult;
 
     await sendAdminPush({
       title: "Agendamento cancelado",
       body: `${appointment.clientName} cancelou ${appointment.serviceName} de ${formattedDate} às ${appointment.time}.`,
       url: `/atendimento/${appointment.id}`,
       tag: `appointment-${appointment.id}`,
-    });
+    }).catch((error) =>
+      console.error("Falha ao notificar cancelamento de agendamento:", error)
+    );
 
     return NextResponse.json({
       appointment: updated,

@@ -1,7 +1,11 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+
+const subscribeNoop = () => () => {};
+const getClientSnapshot = () => true;
+const getServerSnapshot = () => false;
 
 interface AnimatedModalProps {
   open: boolean;
@@ -26,22 +30,30 @@ export function AnimatedModal({
   zIndexClass = "z-[9999]",
   cardClassName = "",
 }: AnimatedModalProps) {
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(
+    subscribeNoop,
+    getClientSnapshot,
+    getServerSnapshot
+  );
   const [rendered, setRendered] = useState(open);
   const [entered, setEntered] = useState(false);
-  const cachedChildrenRef = useRef<React.ReactNode>(children);
+  const [cachedChildren, setCachedChildren] =
+    useState<React.ReactNode>(children);
 
-  if (open && children) {
-    cachedChildrenRef.current = children;
+  if (open && !rendered) {
+    setRendered(true);
   }
 
   useEffect(() => {
-    setMounted(true);
-  }, []);
+    if (!open || !children) return;
+    const frame = requestAnimationFrame(() => {
+      setCachedChildren(children);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, children]);
 
   useEffect(() => {
     if (open) {
-      setRendered(true);
       let raf2 = 0;
       const raf1 = requestAnimationFrame(() => {
         raf2 = requestAnimationFrame(() => {
@@ -52,19 +64,24 @@ export function AnimatedModal({
         cancelAnimationFrame(raf1);
         cancelAnimationFrame(raf2);
       };
-    } else {
-      setEntered(false);
-      const timer = setTimeout(() => {
-        setRendered(false);
-      }, 280);
-      return () => clearTimeout(timer);
     }
+
+    const exitFrame = requestAnimationFrame(() => {
+      setEntered(false);
+    });
+    const timer = setTimeout(() => {
+      setRendered(false);
+    }, 280);
+    return () => {
+      cancelAnimationFrame(exitFrame);
+      clearTimeout(timer);
+    };
   }, [open]);
 
   if (!mounted || !rendered) return null;
 
   const isActive = open && entered;
-  const contentToRender = open ? children : cachedChildrenRef.current;
+  const contentToRender = open ? children : cachedChildren;
 
   return createPortal(
     <div

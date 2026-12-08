@@ -116,24 +116,41 @@ export default function AdminNotificacoesPage() {
 
   const handleMarkAllRead = async () => {
     setBusyAction("mark-all");
+    const previous = events;
     setEvents((prev) => prev.map((ev) => ({ ...ev, read: true })));
-    await fetch("/api/admin", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "mark_all_notifications_read" }),
-    });
-    setBusyAction(null);
+    try {
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "mark_all_notifications_read" }),
+      });
+      if (!res.ok) {
+        setEvents(previous);
+      }
+    } catch (err) {
+      console.error("Erro ao marcar notificações como lidas:", err);
+      setEvents(previous);
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleClearAll = async () => {
     setBusyAction("clear-all");
-    await fetch("/api/admin", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "clear_whatsapp_events" }),
-    });
-    setEvents([]);
-    setBusyAction(null);
+    try {
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "clear_whatsapp_events" }),
+      });
+      if (res.ok) {
+        setEvents([]);
+      }
+    } catch (err) {
+      console.error("Erro ao limpar notificações:", err);
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const openWhatsAppClient = (phone: string, text: string) => {
