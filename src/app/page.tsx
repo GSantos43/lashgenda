@@ -9,28 +9,14 @@ import {
   Loader2,
 } from "lucide-react";
 import { useNavigationLoader } from "@/components/NavigationLoader";
-
-interface StudioConfig {
-  studioName: string;
-  professionalName: string;
-  tagline: string;
-  bio: string;
-  address: string;
-  whatsapp: string;
-  instagram: string;
-  logoUrl: string;
-  whatsappMessageTemplate: string;
-}
-
-interface LinkItem {
-  id: number;
-  title: string;
-  subtitle: string;
-  url: string;
-  icon: string;
-  highlight: boolean;
-  active: boolean;
-}
+import {
+  isSameHomeData,
+  normalizeHomePayload,
+  readHomeCache,
+  writeHomeCache,
+  type HomeLinkItem as LinkItem,
+  type HomeStudioConfig as StudioConfig,
+} from "@/lib/home-cache";
 
 // Palette without beige (#C5A880 removed from button backgrounds):
 // Primary:   #18181B (Dark zinc/charcoal -> Light text #FAF7F2)
@@ -154,27 +140,68 @@ export default function LinktreeHomePage() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20000);
+
+    const cached = readHomeCache();
+    if (cached) {
+      setConfig(cached.config);
+      setLinks(cached.links);
+      setLoadError(false);
+      setLoading(false);
+    } else {
+      setLoading(true);
+      setLoadError(false);
+    }
+
     async function loadData() {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 20000);
       try {
-        setLoading(true);
-        setLoadError(false);
-        const res = await fetch("/api/public", { cache: "no-store", signal: controller.signal });
-        if (!res.ok) throw new Error("Não foi possível carregar os dados do estúdio.");
+        const res = await fetch("/api/public", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          throw new Error("Não foi possível carregar os dados do estúdio.");
+        }
         const data = await res.json();
-        if (!data.config || !Array.isArray(data.links)) throw new Error("Resposta inválida do servidor.");
-        if (data.config) setConfig(data.config);
-        if (data.links) setLinks(data.links);
+        const normalized = normalizeHomePayload({
+          config: data?.config,
+          links: data?.links,
+        });
+        if (!normalized) {
+          throw new Error("Resposta inválida do servidor.");
+        }
+
+        writeHomeCache(normalized);
+
+        if (cancelled) return;
+        if (!cached || !isSameHomeData(cached, normalized)) {
+          setConfig(normalized.config);
+          setLinks(normalized.links);
+        }
+        setLoadError(false);
       } catch (err) {
+        if (cancelled) return;
         console.error("Erro ao carregar Linktree:", err);
-        setLoadError(true);
+        if (!cached) {
+          setLoadError(true);
+        }
       } finally {
         clearTimeout(timeout);
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     }
+
     loadData();
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timeout);
+      controller.abort();
+    };
   }, [retryCount]);
 
   const getWhatsAppUrl = (customText?: string) => {
