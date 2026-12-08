@@ -3645,6 +3645,21 @@ export default function AdminDashboardPage() {
               <h2 className="text-[24px] font-extrabold text-[#111111] tracking-tight mt-0.5">
                 {formatExecutiveTitleDate(agendaDate)}
               </h2>
+              {todayStr && agendaDate && agendaDate !== todayStr && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    navigateAdminView(
+                      { bottomTab: "inicio", agendaDate: todayStr },
+                      { replace: true }
+                    )
+                  }
+                  className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#141519] hover:bg-zinc-800 text-white text-[11px] font-bold shadow-2xs smooth-press cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5 stroke-[2.5]" />
+                  <span>Voltar para hoje</span>
+                </button>
+              )}
             </div>
 
             {/* RESUMO DE HOJE CARD (Smooth 60fps open & close without margin snap) */}

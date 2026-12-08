@@ -37,19 +37,16 @@ import {
   buildEditableTimeOptions,
   hasAppointmentEditChanges,
 } from "@/lib/appointment-edit";
+import {
+  isSameBookingData,
+  normalizeBookingPayload,
+  readBookingCache,
+  writeBookingCache,
+  type BookingCacheConfig,
+} from "@/lib/booking-cache";
+import { readHomeCache } from "@/lib/home-cache";
 
-interface StudioConfig {
-  studioName: string;
-  professionalName: string;
-  tagline: string;
-  address: string;
-  whatsapp: string;
-  logoUrl: string;
-  badges: string[];
-  themeMode: string;
-  minAdvanceHours: number;
-  portfolio: string[];
-}
+type StudioConfig = BookingCacheConfig;
 
 interface ServiceItem {
   id: number;
@@ -321,6 +318,7 @@ function AgendarContent() {
 
   // Reset booking success and form state whenever entering /agendar (or returning via browser/router)
   const resetBookingState = () => {
+    hasUserPickedServiceRef.current = false;
     setBookingSuccess(null);
     setShowReviewModal(false);
     setBookingError("");
@@ -359,7 +357,10 @@ function AgendarContent() {
     };
   }, []);
 
-  const [initialLoading, setInitialLoading] = useState(true);
+  const [loadingServices, setLoadingServices] = useState(true);
+  const [servicesLoadError, setServicesLoadError] = useState("");
+  const [servicesRetryTick, setServicesRetryTick] = useState(0);
+  const hasUserPickedServiceRef = useRef(false);
   const [config, setConfig] = useState<StudioConfig | null>(null);
   const [services, setServices] = useState<ServiceItem[]>([]);
 
@@ -543,39 +544,117 @@ function AgendarContent() {
     }
   };
 
-  // Load initial studio & services data
+  // Load initial studio & services data progressively (cache-first + lean background revalidation)
   useEffect(() => {
     const today = getTodayBrazil();
     setTodayMinDate(today);
-    async function init() {
-      try {
-        setInitialLoading(true);
-        const res = await fetch("/api/public", { cache: "no-store" });
-        const data = await res.json();
-        if (data.config) setConfig(data.config);
-        if (data.services && data.services.length > 0) {
-          setServices(data.services);
-          const querySrvId = searchParams.get("serviceId");
-          if (
-            querySrvId &&
-            data.services.some((s: ServiceItem) => String(s.id) === querySrvId)
-          ) {
-            setSelectedServiceId(querySrvId);
-          } else {
-            setSelectedServiceId("");
-          }
-        }
-        if (searchParams.get("consultar") === "1") {
-          setShowLookupModal(true);
-        }
-      } catch (err) {
-        console.error("Erro ao carregar agenda:", err);
-      } finally {
-        setInitialLoading(false);
+
+    const querySrvId = searchParams.get("serviceId");
+    if (searchParams.get("consultar") === "1") {
+      setShowLookupModal(true);
+    }
+
+    const cachedBooking = readBookingCache();
+    let hadCachedServices = false;
+
+    if (cachedBooking) {
+      hadCachedServices = cachedBooking.services.length > 0;
+      setConfig(cachedBooking.config);
+      setServices(cachedBooking.services);
+      if (hadCachedServices) {
+        setLoadingServices(false);
+      }
+      if (
+        !hasUserPickedServiceRef.current &&
+        querySrvId &&
+        cachedBooking.services.some((s) => String(s.id) === querySrvId)
+      ) {
+        setSelectedServiceId(querySrvId);
+      }
+    } else {
+      const cachedHome = readHomeCache();
+      if (cachedHome) {
+        setConfig({
+          studioName: cachedHome.config.studioName,
+          professionalName: cachedHome.config.professionalName,
+          whatsapp: cachedHome.config.whatsapp,
+          logoUrl: cachedHome.config.logoUrl,
+          minAdvanceHours: 1,
+          availableSlots: [],
+        });
       }
     }
-    init();
-  }, [searchParams]);
+
+    const controller = new AbortController();
+
+    async function revalidateBookingData() {
+      try {
+        if (!hadCachedServices) {
+          setLoadingServices(true);
+        }
+        setServicesLoadError("");
+
+        const res = await fetch("/api/public?scope=booking", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        const data = await res.json();
+        if (controller.signal.aborted) return;
+
+        if (!res.ok) {
+          throw new Error(data?.error || "Erro ao carregar procedimentos.");
+        }
+
+        const normalized = normalizeBookingPayload({
+          config: data.config,
+          services: data.services,
+        });
+
+        if (normalized) {
+          const changed =
+            !cachedBooking ||
+            !isSameBookingData(
+              { config: cachedBooking.config, services: cachedBooking.services },
+              normalized
+            );
+
+          if (changed) {
+            setConfig(normalized.config);
+            setServices(normalized.services);
+          }
+          writeBookingCache(normalized);
+
+          if (!hasUserPickedServiceRef.current) {
+            if (
+              querySrvId &&
+              normalized.services.some((s) => String(s.id) === querySrvId)
+            ) {
+              setSelectedServiceId(querySrvId);
+            } else if (!querySrvId) {
+              setSelectedServiceId((prev) =>
+                prev && normalized.services.some((s) => String(s.id) === prev)
+                  ? prev
+                  : ""
+              );
+            }
+          }
+        }
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        console.error("Erro ao carregar agenda:", err);
+        if (!hadCachedServices) {
+          setServicesLoadError("Não foi possível carregar os procedimentos.");
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoadingServices(false);
+        }
+      }
+    }
+
+    revalidateBookingData();
+    return () => controller.abort();
+  }, [searchParams, servicesRetryTick]);
 
   // Load slots whenever selectedDate changes
   const fetchSlotsForDate = async (dateStr: string) => {
@@ -979,9 +1058,7 @@ function AgendarContent() {
     el.click();
   };
 
-  if (initialLoading) {
-    return <AgendarSkeleton />;
-  }
+  const isServicesPending = loadingServices && services.length === 0;
 
   return (
     <div
@@ -1306,36 +1383,68 @@ function AgendarContent() {
                 style={{ animationDelay: "30ms" }}
               >
                 <div
-                  onClick={() => setShowServicePicker(true)}
+                  onClick={() => {
+                    if (servicesLoadError && services.length === 0) {
+                      setServicesRetryTick((n) => n + 1);
+                      return;
+                    }
+                    setShowServicePicker(true);
+                  }}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ")
-                      setShowServicePicker(true);
+                    if (e.key === "Enter" || e.key === " ") {
+                      if (servicesLoadError && services.length === 0) {
+                        setServicesRetryTick((n) => n + 1);
+                      } else {
+                        setShowServicePicker(true);
+                      }
+                    }
                   }}
                   className="p-4 rounded-[22px] bg-[#EADCE0] flex items-center justify-between gap-3.5 shadow-[0_2px_10px_rgba(0,0,0,0.02)] cursor-pointer smooth-card"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="w-14 h-14 rounded-2xl overflow-hidden bg-[#D8C5CA] shrink-0 shadow-sm">
-                      {selectedService && <img
-                        src={
-                          selectedService?.imageUrl ||
-                          "https://images.unsplash.com/photo-1508214751196-bcfd4ca60f91?w=400&auto=format&fit=crop&q=80"
-                        }
-                        alt={selectedService?.name || "Procedimento"}
-                        className="w-full h-full object-cover"
-                      />}
+                    <div
+                      className={`w-14 h-14 rounded-2xl overflow-hidden bg-[#D8C5CA] shrink-0 shadow-sm flex items-center justify-center ${
+                        isServicesPending ? "animate-pulse" : ""
+                      }`}
+                    >
+                      {selectedService ? (
+                        <img
+                          src={
+                            selectedService.imageUrl ||
+                            "https://images.unsplash.com/photo-1508214751196-bcfd4ca60f91?w=400&auto=format&fit=crop&q=80"
+                          }
+                          alt={selectedService.name || "Procedimento"}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Sparkles className="w-5 h-5 text-[#574147]/70" />
+                      )}
                     </div>
                     <div className="min-w-0">
                       <span className="block text-[10px] font-bold uppercase tracking-[0.08em] text-[#7D6B70]">
                         {selectedService ? "PROCEDIMENTO ESCOLHIDO" : "PROCEDIMENTO"}
                       </span>
                       <h2 className="text-[16px] font-extrabold text-[#111111] truncate leading-snug mt-0.5">
-                        {selectedService?.name || "Escolha o procedimento"}
+                        {selectedService?.name ||
+                          (isServicesPending
+                            ? searchParams.get("serviceId")
+                              ? "Carregando procedimento..."
+                              : "Carregando procedimentos..."
+                            : servicesLoadError && services.length === 0
+                            ? "Toque para recarregar"
+                            : "Escolha o procedimento")}
                       </h2>
-                      {selectedService && <p className="text-[13px] font-semibold text-[#3F3A3C]">
-                        {formatBRL(selectedService.price)}
-                      </p>}
+                      {selectedService ? (
+                        <p className="text-[13px] font-semibold text-[#3F3A3C]">
+                          {formatBRL(selectedService.price)}
+                        </p>
+                      ) : servicesLoadError && services.length === 0 ? (
+                        <p className="text-[11px] font-semibold text-[#7D6B70] truncate">
+                          {servicesLoadError}
+                        </p>
+                      ) : null}
                     </div>
                   </div>
 
@@ -1343,12 +1452,20 @@ function AgendarContent() {
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (servicesLoadError && services.length === 0) {
+                        setServicesRetryTick((n) => n + 1);
+                        return;
+                      }
                       setShowServicePicker(true);
                     }}
                     aria-label={selectedService ? "Trocar procedimento" : "Escolher procedimento"}
                     className="w-10 h-10 rounded-full bg-white text-[#111111] flex items-center justify-center shrink-0 shadow-sm smooth-press cursor-pointer"
                   >
-                    <Pencil className="w-4 h-4 stroke-[2.2]" />
+                    {isServicesPending ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#574147]" />
+                    ) : (
+                      <Pencil className="w-4 h-4 stroke-[2.2]" />
+                    )}
                   </button>
                 </div>
               </section>
@@ -1833,57 +1950,91 @@ function AgendarContent() {
                   : "space-y-2 max-h-72"
               }
             >
-              {services.map((srv) => {
-                const isCurrent =
-                  String(srv.id) === String(selectedServiceId);
-                return (
-                  <button
-                    key={srv.id}
-                    type="button"
-                    onClick={() => {
-                      const nextId = String(srv.id);
-                      setShowServicePicker(false);
-                      requestAnimationFrame(() => {
-                        setSelectedServiceId(nextId);
-                      });
-                    }}
-                    className={`w-full p-3 rounded-2xl flex items-center justify-between text-left smooth-press cursor-pointer ${
-                      isCurrent
-                        ? "bg-[#09090B] text-white shadow-sm"
-                        : "bg-[#FAF8F5] hover:bg-[#F3EFEA] text-[#111111]"
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      {srv.imageUrl ? (
-                        <img
-                          src={srv.imageUrl}
-                          alt={srv.name}
-                          className="w-11 h-11 rounded-xl object-cover shrink-0"
-                        />
-                      ) : (
-                        <div className="w-11 h-11 rounded-xl bg-[#EADCE0] flex items-center justify-center shrink-0">
-                          <Sparkles className="w-4 h-4 text-[#111111]" />
+              {isServicesPending ? (
+                <div className="space-y-2 py-1 animate-pulse">
+                  {Array.from({ length: 4 }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      className="w-full p-3 rounded-2xl bg-[#FAF8F5] flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div className="w-11 h-11 rounded-xl bg-[#EAE4DC] shrink-0" />
+                        <div className="space-y-1.5 flex-1">
+                          <div className="h-3 w-36 rounded bg-[#E5DFD6]" />
+                          <div className="h-2.5 w-24 rounded bg-[#EFEAE3]" />
                         </div>
-                      )}
-                      <div className="min-w-0">
-                        <p className="text-xs font-extrabold truncate">
-                          {srv.name}
-                        </p>
-                        <p
-                          className={`text-[11px] ${
-                            isCurrent ? "text-zinc-300" : "text-[#78716C]"
-                          }`}
-                        >
-                          {srv.category}
-                        </p>
                       </div>
+                      <div className="h-3 w-14 rounded bg-[#E5DFD6] shrink-0" />
                     </div>
-                    <span className="text-xs font-extrabold shrink-0 ml-2">
-                      {formatBRL(srv.price)}
-                    </span>
+                  ))}
+                </div>
+              ) : servicesLoadError && services.length === 0 ? (
+                <div className="p-5 rounded-2xl bg-[#FAF8F5] text-center space-y-3">
+                  <p className="text-xs font-semibold text-[#57534E]">
+                    {servicesLoadError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setServicesRetryTick((n) => n + 1)}
+                    className="px-4 py-2.5 rounded-xl bg-[#141519] text-white text-xs font-bold smooth-press cursor-pointer"
+                  >
+                    Tentar novamente
                   </button>
-                );
-              })}
+                </div>
+              ) : (
+                services.map((srv) => {
+                  const isCurrent =
+                    String(srv.id) === String(selectedServiceId);
+                  return (
+                    <button
+                      key={srv.id}
+                      type="button"
+                      onClick={() => {
+                        const nextId = String(srv.id);
+                        hasUserPickedServiceRef.current = true;
+                        setShowServicePicker(false);
+                        requestAnimationFrame(() => {
+                          setSelectedServiceId(nextId);
+                        });
+                      }}
+                      className={`w-full p-3 rounded-2xl flex items-center justify-between text-left smooth-press cursor-pointer ${
+                        isCurrent
+                          ? "bg-[#09090B] text-white shadow-sm"
+                          : "bg-[#FAF8F5] hover:bg-[#F3EFEA] text-[#111111]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        {srv.imageUrl ? (
+                          <img
+                            src={srv.imageUrl}
+                            alt={srv.name}
+                            className="w-11 h-11 rounded-xl object-cover shrink-0"
+                          />
+                        ) : (
+                          <div className="w-11 h-11 rounded-xl bg-[#EADCE0] flex items-center justify-center shrink-0">
+                            <Sparkles className="w-4 h-4 text-[#111111]" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-xs font-extrabold truncate">
+                            {srv.name}
+                          </p>
+                          <p
+                            className={`text-[11px] ${
+                              isCurrent ? "text-zinc-300" : "text-[#78716C]"
+                            }`}
+                          >
+                            {srv.category}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-xs font-extrabold shrink-0 ml-2">
+                        {formatBRL(srv.price)}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
             </ScrollArea>
 
             <button
