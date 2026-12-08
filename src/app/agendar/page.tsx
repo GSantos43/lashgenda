@@ -33,6 +33,10 @@ import { DatePicker } from "@/components/DatePicker";
 import { AnimatedModal } from "@/components/AnimatedModal";
 import { ScrollArea } from "@/components/ScrollArea";
 import { useNavigationLoader } from "@/components/NavigationLoader";
+import {
+  buildEditableTimeOptions,
+  hasAppointmentEditChanges,
+} from "@/lib/appointment-edit";
 
 interface StudioConfig {
   studioName: string;
@@ -65,6 +69,7 @@ interface SlotItem {
 
 interface ClientAppointment {
   id: number;
+  serviceId?: number | null;
   serviceName: string;
   price: number;
   duration: string;
@@ -410,10 +415,12 @@ function AgendarContent() {
     ClientAppointment[] | null
   >(null);
   const [lookupError, setLookupError] = useState<string>("");
+  const [lookupFeedback, setLookupFeedback] = useState<string>("");
   const [cancelingId, setCancelingId] = useState<number | null>(null);
   const [confirmCancelClientAppt, setConfirmCancelClientAppt] =
     useState<ClientAppointment | null>(null);
   const [editingAppointment, setEditingAppointment] = useState<ClientAppointment | null>(null);
+  const [editServiceId, setEditServiceId] = useState("");
   const [editDate, setEditDate] = useState("");
   const [editTime, setEditTime] = useState("");
   const [editSlots, setEditSlots] = useState<SlotItem[]>([]);
@@ -429,31 +436,101 @@ function AgendarContent() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Erro ao consultar horários.");
         setEditSlots(data.slots || []);
-        setEditError(data.isFullDayBlocked ? data.blockReason : "");
+        setEditError(
+          data.isFullDayBlocked && editDate !== editingAppointment.date
+            ? data.blockReason
+            : ""
+        );
       })
       .catch((err) => { if (!controller.signal.aborted) setEditError(err.message || "Erro ao consultar horários."); })
       .finally(() => { if (!controller.signal.aborted) setEditLoading(false); });
     return () => controller.abort();
   }, [editingAppointment, editDate]);
 
+  const editTimeOptions = editingAppointment
+    ? buildEditableTimeOptions({
+        editDate,
+        appointmentDate: editingAppointment.date,
+        appointmentTime: editingAppointment.time,
+        slots: editSlots,
+      })
+    : [];
+
+  const selectedEditService = services.find(
+    (srv) => String(srv.id) === String(editServiceId)
+  );
+
+  const canSaveEdit = Boolean(
+    editingAppointment &&
+      !editLoading &&
+      !editSaving &&
+      hasAppointmentEditChanges({
+        appointment: editingAppointment,
+        editDate,
+        editTime,
+        editServiceId,
+      })
+  );
+
+  const openEditAppointment = (item: ClientAppointment) => {
+    const matchedService = item.serviceId
+      ? services.find((srv) => srv.id === item.serviceId)
+      : undefined;
+    setEditingAppointment(item);
+    setEditServiceId(matchedService ? String(matchedService.id) : "");
+    setEditDate(item.date);
+    setEditTime(item.time);
+    setEditError("");
+    setEditSlots([]);
+    setEditLoading(true);
+    setLookupFeedback("");
+  };
+
   const saveReschedule = async () => {
-    if (!editingAppointment || !editDate || !editTime) return;
+    if (!editingAppointment || !editDate || !editTime || !canSaveEdit) return;
     setEditSaving(true);
     setEditError("");
     try {
+      const payload: {
+        id: number;
+        clientPhone: string;
+        date: string;
+        time: string;
+        serviceId?: number;
+      } = {
+        id: editingAppointment.id,
+        clientPhone: editingAppointment.clientPhone || lookupPhone,
+        date: editDate,
+        time: editTime,
+      };
+      if (editServiceId) {
+        payload.serviceId = Number(editServiceId);
+      }
+
       const res = await fetch("/api/appointments", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: editingAppointment.id, clientPhone: lookupPhone, date: editDate, time: editTime }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
-      if (!res.ok) { setEditError(data.error || "Não foi possível alterar o horário."); return; }
-      setLookupResults((prev) => prev?.map((item) => item.id === editingAppointment.id ? data.appointment : item) || []);
+      if (!res.ok) {
+        setEditError(data.error || "Não foi possível alterar o agendamento.");
+        return;
+      }
+      setLookupResults(
+        (prev) =>
+          prev?.map((item) =>
+            item.id === editingAppointment.id ? data.appointment : item
+          ) || []
+      );
       setEditingAppointment(null);
+      setLookupFeedback("Agendamento atualizado com sucesso!");
       fetchSlotsForDate(selectedDate);
     } catch {
-      setEditError("Não foi possível alterar o horário. Tente novamente.");
-    } finally { setEditSaving(false); }
+      setEditError("Não foi possível alterar o agendamento. Tente novamente.");
+    } finally {
+      setEditSaving(false);
+    }
   };
 
   // Load initial studio & services data
@@ -769,6 +846,7 @@ function AgendarContent() {
   const handleLookupAppointments = async (e: React.FormEvent) => {
     e.preventDefault();
     setLookupError("");
+    setLookupFeedback("");
     const digits = lookupPhone.replace(/\D/g, "");
     if (digits.length < 10) {
       setLookupError("Digite seu WhatsApp com DDD para consultar.");
@@ -1913,6 +1991,7 @@ function AgendarContent() {
           setShowLookupModal(false);
           setLookupResults(null);
           setLookupError("");
+          setLookupFeedback("");
         }}
         roundedClass="rounded-[32px]"
       >
@@ -1927,6 +2006,7 @@ function AgendarContent() {
                   setShowLookupModal(false);
                   setLookupResults(null);
                   setLookupError("");
+                  setLookupFeedback("");
                 }}
                 className="w-8 h-8 rounded-full flex items-center justify-center text-[#78716C] hover:bg-black/5 smooth-press cursor-pointer"
               >
@@ -1970,6 +2050,13 @@ function AgendarContent() {
               </p>
             )}
 
+            {lookupFeedback && (
+              <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 p-2.5 rounded-xl flex items-center gap-2 font-semibold animate-expand">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                <span>{lookupFeedback}</span>
+              </p>
+            )}
+
             {lookupResults !== null && (
               <ScrollArea maxHeightClass="max-h-72" className="space-y-2.5 pt-1">
                 {lookupResults.length === 0 ? (
@@ -1998,15 +2085,12 @@ function AgendarContent() {
                         </span>
                       </div>
 
-                      <button type="button" onClick={() => {
-                        setEditingAppointment(item);
-                        setEditDate(item.date);
-                        setEditTime("");
-                        setEditError("");
-                        setEditSlots([]);
-                        setEditLoading(true);
-                      }} className="w-full py-3.5 px-4 rounded-2xl bg-[#141519] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer">
-                        <Pencil className="w-4 h-4" /> Editar horário
+                      <button
+                        type="button"
+                        onClick={() => openEditAppointment(item)}
+                        className="w-full py-3.5 px-4 rounded-2xl bg-[#141519] hover:bg-zinc-800 text-white text-xs font-bold flex items-center justify-center gap-2 smooth-press cursor-pointer"
+                      >
+                        <Pencil className="w-4 h-4" /> Editar agendamento
                       </button>
                       <button
                         type="button"
@@ -2025,17 +2109,134 @@ function AgendarContent() {
       </AnimatedModal>
 
       <AnimatedModal open={Boolean(editingAppointment)} onClose={() => { if (!editSaving) setEditingAppointment(null); }} roundedClass="rounded-[32px]">
-        <h3 className="text-base font-extrabold">Editar horário</h3>
-        <p className="text-xs text-[#78716C]">Escolha uma nova data e um horário disponível para {editingAppointment?.serviceName}.</p>
-        <DatePicker variant="input" title="Nova data" value={editDate} minDate={todayMinDate} onChange={(date) => { if (date !== editDate) { setEditDate(date); setEditTime(""); setEditError(""); setEditSlots([]); setEditLoading(true); } }} />
-        <label htmlFor="reschedule-time" className="block text-xs font-bold">Novo horário</label>
-        <select id="reschedule-time" value={editTime} onChange={(e) => setEditTime(e.target.value)} disabled={editLoading} className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-sm">
-          <option value="">{editLoading ? "Carregando horários..." : "Escolha um horário"}</option>
-          {editSlots.filter((slot) => slot.available).map((slot) => <option key={slot.time} value={slot.time}>{slot.time}</option>)}
-        </select>
-        {!editLoading && editDate && editSlots.length > 0 && !editSlots.some((slot) => slot.available) && <p className="text-xs text-[#78716C]">Nenhum horário disponível nesta data.</p>}
-        {editError && <p role="alert" className="text-xs text-red-600">{editError}</p>}
-        <button type="button" disabled={!editTime || editLoading || editSaving} onClick={saveReschedule} className="w-full py-3.5 rounded-2xl bg-[#141519] text-white text-xs font-bold disabled:opacity-50 cursor-pointer">{editSaving ? "Salvando..." : "Salvar alteração"}</button>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-base font-extrabold text-[#111111]">
+              Editar agendamento
+            </h3>
+            <p className="text-xs text-[#78716C] mt-0.5">
+              Altere o procedimento, a data ou o horário do seu agendamento.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={editSaving}
+            aria-label="Fechar"
+            onClick={() => setEditingAppointment(null)}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-[#78716C] hover:bg-black/5 smooth-press cursor-pointer disabled:opacity-50"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="reschedule-service"
+            className="block text-xs font-bold text-[#111111]"
+          >
+            Procedimento
+          </label>
+          <select
+            id="reschedule-service"
+            value={editServiceId}
+            onChange={(e) => {
+              setEditServiceId(e.target.value);
+              setEditError("");
+            }}
+            disabled={editSaving}
+            className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-sm text-[#111111]"
+          >
+            {editingAppointment &&
+              !services.some((srv) => srv.id === editingAppointment.serviceId) && (
+                <option value="">
+                  {editingAppointment.serviceName} — {formatBRL(editingAppointment.price)} (atual)
+                </option>
+              )}
+            {services.map((srv) => (
+              <option key={srv.id} value={String(srv.id)}>
+                {srv.name} — {formatBRL(srv.price)}
+                {editingAppointment?.serviceId === srv.id ? " (atual)" : ""}
+              </option>
+            ))}
+          </select>
+          {selectedEditService &&
+            editingAppointment &&
+            selectedEditService.id !== editingAppointment.serviceId && (
+              <p className="text-[11px] font-semibold text-[#574147]">
+                Novo valor: {formatBRL(selectedEditService.price)} • {selectedEditService.duration}
+              </p>
+            )}
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="block text-xs font-bold text-[#111111]">Data</span>
+          <DatePicker
+            variant="input"
+            title="Escolher data"
+            value={editDate}
+            minDate={todayMinDate}
+            onChange={(date) => {
+              if (date !== editDate) {
+                setEditDate(date);
+                setEditTime(
+                  editingAppointment && date === editingAppointment.date
+                    ? editingAppointment.time
+                    : ""
+                );
+                setEditError("");
+                setEditSlots([]);
+                setEditLoading(true);
+              }
+            }}
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="reschedule-time"
+            className="block text-xs font-bold text-[#111111]"
+          >
+            Horário
+          </label>
+          <select
+            id="reschedule-time"
+            value={editTime}
+            onChange={(e) => {
+              setEditTime(e.target.value);
+              setEditError("");
+            }}
+            disabled={editLoading || editSaving}
+            className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-sm text-[#111111]"
+          >
+            <option value="">
+              {editLoading ? "Carregando horários..." : "Escolha um horário"}
+            </option>
+            {editTimeOptions.map((option) => (
+              <option key={option.time} value={option.time}>
+                {option.isCurrent ? `${option.time} (horário atual)` : option.time}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {!editLoading && editDate && editTimeOptions.length === 0 && !editError && (
+          <p className="text-xs text-[#78716C]">
+            Nenhum horário disponível nesta data.
+          </p>
+        )}
+        {editError && (
+          <p role="alert" className="text-xs text-red-600">
+            {editError}
+          </p>
+        )}
+        <button
+          type="button"
+          disabled={!canSaveEdit}
+          onClick={saveReschedule}
+          className="w-full py-3.5 rounded-2xl bg-[#141519] hover:bg-zinc-800 text-white text-xs font-bold disabled:opacity-50 smooth-press cursor-pointer"
+        >
+          {editSaving ? "Salvando..." : "Salvar alteração"}
+        </button>
       </AnimatedModal>
 
       {/* ==================== MODAL: CONFIRMAR DESMARCAÇÃO PELA CLIENTE ==================== */}

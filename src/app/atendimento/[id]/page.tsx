@@ -15,6 +15,7 @@ import {
   Loader2,
   MapPin,
   MessageCircle,
+  Pencil,
   Phone,
   RotateCcw,
   Sparkles,
@@ -23,7 +24,27 @@ import {
   XCircle,
 } from "lucide-react";
 import { AnimatedModal } from "@/components/AnimatedModal";
+import { DatePicker } from "@/components/DatePicker";
 import { useNavigationLoader } from "@/components/NavigationLoader";
+import { ScrollArea } from "@/components/ScrollArea";
+import {
+  isActiveAppointmentStatus,
+  normalizeAppointmentTime,
+} from "@/lib/appointment-slot";
+import {
+  slotsForWeekday,
+  weekdayForDate,
+  type WeeklySlots,
+} from "@/lib/schedule";
+import { buildAppointmentReminderMessage } from "@/lib/whatsapp-message";
+
+interface ServiceItem {
+  id: number;
+  name: string;
+  price: number;
+  duration: string;
+  active: boolean;
+}
 
 interface AppointmentItem {
   id: number;
@@ -40,6 +61,17 @@ interface AppointmentItem {
   status: string;
   cancelReason: string;
   canceledBy: string;
+}
+
+interface EditAppointmentForm {
+  serviceId: string;
+  price: string;
+  date: string;
+  time: string;
+  clientName: string;
+  clientPhone: string;
+  clientAddress: string;
+  clientNotes: string;
 }
 
 const MONTHS_PT = [
@@ -116,9 +148,28 @@ function AtendimentoDetailContent() {
 
   const [loading, setLoading] = useState(true);
   const [appointment, setAppointment] = useState<AppointmentItem | null>(null);
+  const [allAppointments, setAllAppointments] = useState<AppointmentItem[]>([]);
+  const [services, setServices] = useState<ServiceItem[]>([]);
+  const [studioSlots, setStudioSlots] = useState<{
+    availableSlots: string[];
+    weeklySlots: WeeklySlots;
+  }>({ availableSlots: [], weeklySlots: {} });
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [confirmCancelModal, setConfirmCancelModal] = useState(false);
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editForm, setEditForm] = useState<EditAppointmentForm>({
+    serviceId: "",
+    price: "",
+    date: "",
+    time: "",
+    clientName: "",
+    clientPhone: "",
+    clientAddress: "",
+    clientNotes: "",
+  });
+  const [editError, setEditError] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
   const [coords, setCoords] = useState<{ lat: number; lon: number } | null>(
     null
   );
@@ -141,9 +192,9 @@ function AtendimentoDetailContent() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 3200);
+  const showToast = (msg: string, isError = false) => {
+    setToast({ text: msg, isError });
+    setTimeout(() => setToast(null), 3500);
   };
 
   // Geocode clientAddress in background so Uber and 99 deep links have exact dropoff coordinates
@@ -304,6 +355,17 @@ function AtendimentoDetailContent() {
       if (data.authenticated) {
         const list: AppointmentItem[] = data.appointments || [];
         const found = list.find((a) => Number(a.id) === appointmentId) || null;
+        setAllAppointments(list);
+        setServices(data.services || []);
+        setStudioSlots({
+          availableSlots: Array.isArray(data.config?.availableSlots)
+            ? data.config.availableSlots
+            : [],
+          weeklySlots:
+            data.config?.weeklySlots && typeof data.config.weeklySlots === "object"
+              ? data.config.weeklySlots
+              : {},
+        });
         setAppointment(found);
       }
     } catch (err) {
@@ -362,13 +424,171 @@ function AtendimentoDetailContent() {
               }
             : null
         );
+        setAllAppointments((prev) =>
+          prev.map((item) =>
+            item.id === appointment.id
+              ? {
+                  ...item,
+                  status: newStatus,
+                  cancelReason: cancelReason || item.cancelReason,
+                }
+              : item
+          )
+        );
         setConfirmCancelModal(false);
         showToast(data.message || "Status atualizado!");
+      } else {
+        showToast(
+          data.error || "Não foi possível atualizar o status.",
+          true
+        );
       }
     } catch (err) {
       console.error(err);
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const openEditModal = () => {
+    if (!appointment) return;
+    setEditForm({
+      serviceId: appointment.serviceId ? String(appointment.serviceId) : "",
+      price: String(appointment.price ?? 0),
+      date: appointment.date,
+      time: normalizeAppointmentTime(appointment.time) || appointment.time,
+      clientName: appointment.clientName || "",
+      clientPhone: appointment.clientPhone || "",
+      clientAddress: appointment.clientAddress || "",
+      clientNotes: appointment.clientNotes || "",
+    });
+    setEditError("");
+    setEditModalOpen(true);
+  };
+
+  const normalizePhoneDigits = (raw: string) => {
+    const digits = (raw || "").replace(/\D/g, "");
+    if (digits.startsWith("55") && digits.length >= 12) {
+      return digits.slice(2);
+    }
+    return digits;
+  };
+
+  const parsedEditPrice = (() => {
+    const raw = editForm.price.trim().replace(",", ".");
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
+  })();
+
+  const normalizedEditTime = normalizeAppointmentTime(editForm.time);
+
+  const editSlotConflict =
+    appointment &&
+    isActiveAppointmentStatus(appointment.status) &&
+    editForm.date &&
+    normalizedEditTime
+      ? allAppointments.find(
+          (item) =>
+            item.id !== appointment.id &&
+            item.date === editForm.date &&
+            normalizeAppointmentTime(item.time) === normalizedEditTime &&
+            isActiveAppointmentStatus(item.status)
+        ) || null
+      : null;
+
+  const editWeekday = editForm.date ? weekdayForDate(editForm.date) : null;
+  const suggestedSlotsForEditDate =
+    editWeekday !== null
+      ? slotsForWeekday(
+          studioSlots.weeklySlots,
+          editWeekday,
+          studioSlots.availableSlots
+        )
+      : [];
+
+  const occupiedTimesOnEditDate = new Set(
+    allAppointments
+      .filter(
+        (item) =>
+          appointment &&
+          item.id !== appointment.id &&
+          item.date === editForm.date &&
+          isActiveAppointmentStatus(item.status)
+      )
+      .map((item) => normalizeAppointmentTime(item.time) || item.time)
+  );
+
+  const hasEditChanges = Boolean(
+    appointment &&
+      (String(appointment.serviceId ?? "") !== editForm.serviceId ||
+        (parsedEditPrice !== null &&
+          Math.abs(parsedEditPrice - appointment.price) > 0.001) ||
+        editForm.date !== appointment.date ||
+        (normalizedEditTime || editForm.time) !==
+          (normalizeAppointmentTime(appointment.time) || appointment.time) ||
+        editForm.clientName.trim() !== (appointment.clientName || "").trim() ||
+        normalizePhoneDigits(editForm.clientPhone) !==
+          normalizePhoneDigits(appointment.clientPhone || "") ||
+        editForm.clientAddress.trim() !==
+          (appointment.clientAddress || "").trim() ||
+        editForm.clientNotes.trim() !== (appointment.clientNotes || "").trim())
+  );
+
+  const canSaveEdit = Boolean(
+    appointment &&
+      !savingEdit &&
+      hasEditChanges &&
+      editForm.clientName.trim() &&
+      editForm.date &&
+      normalizedEditTime &&
+      parsedEditPrice !== null &&
+      !editSlotConflict
+  );
+
+  const handleSaveEdit = async () => {
+    if (!appointment || !canSaveEdit) return;
+    setSavingEdit(true);
+    setEditError("");
+    try {
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_appointment",
+          id: appointment.id,
+          serviceId: editForm.serviceId ? Number(editForm.serviceId) : null,
+          price: parsedEditPrice,
+          date: editForm.date,
+          time: normalizedEditTime,
+          clientName: editForm.clientName,
+          clientPhone: editForm.clientPhone,
+          clientAddress: editForm.clientAddress,
+          clientNotes: editForm.clientNotes,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setEditError(
+          data.error || "Não foi possível salvar as alterações do agendamento."
+        );
+        return;
+      }
+      if (data.appointment) {
+        setAppointment(data.appointment);
+        setAllAppointments((prev) =>
+          prev.map((item) =>
+            item.id === data.appointment.id ? data.appointment : item
+          )
+        );
+      }
+      setEditModalOpen(false);
+      showToast(data.message || "Agendamento atualizado com sucesso!");
+    } catch (err) {
+      console.error(err);
+      setEditError("Erro de conexão ao salvar as alterações.");
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -440,6 +660,7 @@ function AtendimentoDetailContent() {
             {/* Action Buttons Skeleton */}
             <div className="space-y-2.5">
               <div className="h-[52px] w-full rounded-[20px] bg-[#D8F3DC]/70" />
+              <div className="h-[48px] w-full rounded-[20px] bg-white border border-[#EFECE6]" />
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="h-[52px] rounded-[20px] bg-[#E2DDD5]" />
                 <div className="h-[52px] rounded-[20px] bg-[#F3EFEA]" />
@@ -479,9 +700,20 @@ function AtendimentoDetailContent() {
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-[#111111] pb-16 font-sans">
       {toast && (
-        <div className="fixed bottom-8 left-1/2 z-50 bg-[#0F1115] text-white font-bold text-xs px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2 whitespace-nowrap w-max max-w-[92vw] animate-toast">
-          <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
-          <span>{toast}</span>
+        <div
+          role={toast.isError ? "alert" : "status"}
+          className={`fixed bottom-8 left-1/2 z-50 font-bold text-xs px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2 max-w-[92vw] animate-toast ${
+            toast.isError
+              ? "bg-red-700 text-white"
+              : "bg-[#0F1115] text-white whitespace-nowrap w-max"
+          }`}
+        >
+          {toast.isError ? (
+            <AlertTriangle className="w-4 h-4 text-white shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
+          )}
+          <span>{toast.text}</span>
         </div>
       )}
 
@@ -510,22 +742,33 @@ function AtendimentoDetailContent() {
             </div>
           </div>
 
-          {/* Status Pill */}
-          <span
-            className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider shrink-0 ${
-              isCompleted
-                ? "bg-emerald-100 text-emerald-800"
+          {/* Status Pill + Quick Edit */}
+          <div className="flex items-center gap-2 shrink-0">
+            <span
+              className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider shrink-0 ${
+                isCompleted
+                  ? "bg-emerald-100 text-emerald-800"
+                  : isCanceled
+                  ? "bg-red-100 text-red-700"
+                  : "bg-[#EADCE0] text-[#574147]"
+              }`}
+            >
+              {isCompleted
+                ? "Concluído"
                 : isCanceled
-                ? "bg-red-100 text-red-700"
-                : "bg-[#EADCE0] text-[#574147]"
-            }`}
-          >
-            {isCompleted
-              ? "Concluído"
-              : isCanceled
-              ? "Cancelado"
-              : "Agendado"}
-          </span>
+                ? "Cancelado"
+                : "Agendado"}
+            </span>
+            <button
+              type="button"
+              onClick={openEditModal}
+              aria-label="Editar agendamento"
+              title="Editar agendamento"
+              className="w-9 h-9 rounded-full bg-white border border-[#EFECE6] hover:bg-[#F3EFEA] text-[#111111] flex items-center justify-center shadow-2xs smooth-press cursor-pointer"
+            >
+              <Pencil className="w-3.5 h-3.5 stroke-[2.2]" />
+            </button>
+          </div>
         </header>
 
         <main className="px-5 pt-5 space-y-4">
@@ -727,10 +970,12 @@ function AtendimentoDetailContent() {
               onClick={() =>
                 openWhatsAppClient(
                   appointment.clientPhone,
-                  `Olá ${appointment.clientName}! ✨ Passando para falar sobre seu horário de *${appointment.serviceName}* no dia *${appointment.date
-                    .split("-")
-                    .reverse()
-                    .join("/")}* às *${appointment.time}*.`
+                  buildAppointmentReminderMessage({
+                    clientName: appointment.clientName,
+                    serviceName: appointment.serviceName,
+                    date: appointment.date,
+                    time: appointment.time,
+                  })
                 )
               }
               className="w-full py-4 px-5 rounded-[20px] bg-[#059669] hover:bg-[#047857] text-[#D8F3DC] font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm smooth-press cursor-pointer"
@@ -748,6 +993,16 @@ function AtendimentoDetailContent() {
                 <path d="M9 10a.5.5 0 0 0 1 0V9a.5.5 0 0 0-1 0v1a5 5 0 0 0 5 5h1a.5.5 0 0 0 0-1h-1a.5.5 0 0 0 0 1" />
               </svg>
               <span>Conversar com Cliente no WhatsApp</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={openEditModal}
+              className="w-full py-3.5 px-5 rounded-[20px] bg-white border border-[#E5E0D8] hover:bg-[#F4F1EC] text-[#111111] font-extrabold text-xs flex items-center justify-center gap-2 shadow-2xs smooth-press cursor-pointer"
+            >
+              <Pencil className="w-4 h-4 stroke-[2.2]" />
+              <span>Editar Agendamento</span>
             </button>
 
             <div className="grid grid-cols-2 gap-2.5">
@@ -802,6 +1057,322 @@ function AtendimentoDetailContent() {
           </section>
         </main>
       </div>
+
+      {/* Edit Appointment Modal */}
+      <AnimatedModal
+        open={editModalOpen}
+        onClose={() => {
+          if (!savingEdit) setEditModalOpen(false);
+        }}
+        roundedClass="rounded-[32px]"
+        cardClassName="max-h-[88vh] flex flex-col"
+      >
+        <div className="flex items-start justify-between gap-3 shrink-0">
+          <div>
+            <h3 className="text-base font-extrabold text-[#111111]">
+              Editar Agendamento
+            </h3>
+            <p className="text-xs text-[#78716C] mt-0.5">
+              Altere procedimento, valor, horário ou dados do atendimento.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={savingEdit}
+            onClick={() => setEditModalOpen(false)}
+            aria-label="Fechar"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-[#78716C] hover:bg-black/5 smooth-press cursor-pointer disabled:opacity-50"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <ScrollArea className="space-y-3 flex-1 min-h-0">
+          <div>
+            <label
+              htmlFor="admin-edit-service"
+              className="text-[10px] font-bold uppercase text-[#78716C] block mb-1"
+            >
+              Procedimento
+            </label>
+            <select
+              id="admin-edit-service"
+              disabled={savingEdit}
+              value={editForm.serviceId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                const found = services.find((s) => String(s.id) === nextId);
+                setEditForm((prev) => ({
+                  ...prev,
+                  serviceId: nextId,
+                  price: found
+                    ? String(found.price)
+                    : String(appointment.price ?? 0),
+                }));
+                setEditError("");
+              }}
+              className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-xs font-bold text-[#111111]"
+            >
+              {!services.some((s) => s.id === appointment.serviceId) && (
+                <option value="">
+                  {appointment.serviceName} — {formatBRL(appointment.price)}{" "}
+                  (atual)
+                </option>
+              )}
+              {services
+                .filter((s) => s.active || s.id === appointment.serviceId)
+                .map((s) => (
+                  <option key={s.id} value={String(s.id)}>
+                    {s.name} — {formatBRL(s.price)}
+                    {!s.active ? " (inativo)" : ""}
+                    {appointment.serviceId === s.id ? " (atual)" : ""}
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="admin-edit-price"
+              className="text-[10px] font-bold uppercase text-[#78716C] block mb-1"
+            >
+              Valor (R$)
+            </label>
+            <input
+              id="admin-edit-price"
+              type="number"
+              inputMode="decimal"
+              step="0.01"
+              min="0"
+              disabled={savingEdit}
+              value={editForm.price}
+              onChange={(e) => {
+                setEditForm((prev) => ({ ...prev, price: e.target.value }));
+                setEditError("");
+              }}
+              placeholder="Ex: 160.00"
+              className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-xs font-bold text-[#111111]"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <span className="text-[10px] font-bold uppercase text-[#78716C] block mb-1">
+                Data
+              </span>
+              <DatePicker
+                variant="input"
+                title="Data do Agendamento"
+                value={editForm.date}
+                onChange={(d) => {
+                  setEditForm((prev) => ({ ...prev, date: d }));
+                  setEditError("");
+                }}
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="admin-edit-time"
+                className="text-[10px] font-bold uppercase text-[#78716C] block mb-1"
+              >
+                Horário
+              </label>
+              <input
+                id="admin-edit-time"
+                type="time"
+                disabled={savingEdit}
+                value={editForm.time}
+                onChange={(e) => {
+                  setEditForm((prev) => ({ ...prev, time: e.target.value }));
+                  setEditError("");
+                }}
+                className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-2.5 text-xs font-medium text-[#111111]"
+              />
+            </div>
+          </div>
+
+          {suggestedSlotsForEditDate.length > 0 && (
+            <div className="space-y-1.5">
+              <span className="text-[10px] font-bold uppercase text-[#78716C] block">
+                Horários da grade (atalho)
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {suggestedSlotsForEditDate.map((slot) => {
+                  const isSelected = normalizedEditTime === slot;
+                  const isOccupied =
+                    isActiveAppointmentStatus(appointment.status) &&
+                    occupiedTimesOnEditDate.has(slot);
+                  return (
+                    <button
+                      key={slot}
+                      type="button"
+                      disabled={savingEdit || isOccupied}
+                      onClick={() => {
+                        setEditForm((prev) => ({ ...prev, time: slot }));
+                        setEditError("");
+                      }}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition smooth-press ${
+                        isSelected
+                          ? "bg-[#111111] text-white shadow-2xs cursor-pointer"
+                          : isOccupied
+                          ? "bg-[#F4F1EC] text-[#A8A29E] line-through opacity-60 cursor-not-allowed"
+                          : "bg-[#FAF8F5] border border-[#E5E0D8] text-[#111111] hover:bg-[#EADCE0]/60 cursor-pointer"
+                      }`}
+                    >
+                      {slot}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {editSlotConflict && (
+            <p
+              role="alert"
+              className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-xl px-3 py-2"
+            >
+              Já existe um agendamento ativo neste dia e horário (
+              {editSlotConflict.clientName}). Escolha outro horário.
+            </p>
+          )}
+
+          <div>
+            <label
+              htmlFor="admin-edit-client-name"
+              className="text-[10px] font-bold uppercase text-[#78716C] block mb-1"
+            >
+              Nome da Cliente
+            </label>
+            <input
+              id="admin-edit-client-name"
+              type="text"
+              disabled={savingEdit}
+              value={editForm.clientName}
+              onChange={(e) => {
+                setEditForm((prev) => ({
+                  ...prev,
+                  clientName: e.target.value,
+                }));
+                setEditError("");
+              }}
+              placeholder="Ex: Maria Clara"
+              className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-xs font-medium text-[#111111]"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="admin-edit-client-phone"
+              className="text-[10px] font-bold uppercase text-[#78716C] block mb-1"
+            >
+              WhatsApp com DDD
+            </label>
+            <input
+              id="admin-edit-client-phone"
+              type="tel"
+              disabled={savingEdit}
+              value={editForm.clientPhone}
+              onChange={(e) => {
+                setEditForm((prev) => ({
+                  ...prev,
+                  clientPhone: e.target.value,
+                }));
+                setEditError("");
+              }}
+              placeholder="Ex: 77988350460"
+              className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-xs font-medium text-[#111111]"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="admin-edit-client-address"
+              className="text-[10px] font-bold uppercase text-[#78716C] block mb-1"
+            >
+              Endereço (Atendimento a Domicílio)
+            </label>
+            <textarea
+              id="admin-edit-client-address"
+              rows={2}
+              disabled={savingEdit}
+              value={editForm.clientAddress}
+              onChange={(e) => {
+                setEditForm((prev) => ({
+                  ...prev,
+                  clientAddress: e.target.value,
+                }));
+                setEditError("");
+              }}
+              placeholder="Rua, número, bairro, complemento..."
+              className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-xs font-medium text-[#111111] resize-none"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="admin-edit-client-notes"
+              className="text-[10px] font-bold uppercase text-[#78716C] block mb-1"
+            >
+              Observações / Alergias
+            </label>
+            <textarea
+              id="admin-edit-client-notes"
+              rows={3}
+              disabled={savingEdit}
+              value={editForm.clientNotes}
+              onChange={(e) => {
+                setEditForm((prev) => ({
+                  ...prev,
+                  clientNotes: e.target.value,
+                }));
+                setEditError("");
+              }}
+              placeholder="Anotações sobre alergias, preferências, curvatura..."
+              className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-xs font-medium text-[#111111] resize-none"
+            />
+          </div>
+
+          {editError && (
+            <p
+              role="alert"
+              className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-xl px-3 py-2"
+            >
+              {editError}
+            </p>
+          )}
+        </ScrollArea>
+
+        <div className="space-y-2 pt-2 border-t border-[#F2EFE9] shrink-0">
+          <button
+            type="button"
+            disabled={!canSaveEdit}
+            onClick={handleSaveEdit}
+            className="w-full py-3.5 px-5 rounded-[18px] bg-[#141519] hover:bg-zinc-800 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md smooth-press cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            {savingEdit ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Salvando...</span>
+              </>
+            ) : (
+              <>
+                <Check className="w-4 h-4 stroke-[2.5]" />
+                <span>Salvar Alterações</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={savingEdit}
+            onClick={() => setEditModalOpen(false)}
+            className="w-full py-2 text-center text-xs font-semibold text-[#57534E] hover:text-[#111111] cursor-pointer disabled:opacity-50"
+          >
+            Cancelar
+          </button>
+        </div>
+      </AnimatedModal>
 
       {/* Confirm Cancel Modal */}
       <AnimatedModal

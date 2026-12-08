@@ -2,6 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma, normalizePhone, formatCurrencyBR } from "@/lib/prisma";
 import { sendAdminPush } from "@/lib/web-push";
 import { parseSlots, parseWeeklySlots, slotsForWeekday, weekdayForDate } from "@/lib/schedule";
+import {
+  executeAppointmentEdit,
+  parseAppointmentEditInput,
+} from "@/lib/appointment-edit";
+import {
+  ACTIVE_APPOINTMENT_STATUSES,
+  acquireAppointmentSlotLock,
+  isUniqueSlotConstraintError,
+  normalizeAppointmentDate,
+  normalizeAppointmentTime,
+} from "@/lib/appointment-slot";
 
 
 export async function GET(req: NextRequest) {
@@ -58,9 +69,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const weekday = weekdayForDate(String(date));
-    if (weekday === null) {
-      return NextResponse.json({ error: "Data inválida." }, { status: 400 });
+    const normalizedDate = normalizeAppointmentDate(date);
+    const normalizedTime = normalizeAppointmentTime(time);
+    const weekday = normalizedDate ? weekdayForDate(normalizedDate) : null;
+    if (!normalizedDate || weekday === null || !normalizedTime) {
+      return NextResponse.json(
+        { error: "Data ou horário inválido." },
+        { status: 400 }
+      );
     }
 
     const normalizedPhone = normalizePhone(clientPhone);
@@ -95,96 +111,115 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const config = await prisma.studioConfig.findUnique({ where: { id: 1 } });
-    const slotsForDate = slotsForWeekday(
-      parseWeeklySlots(config?.weeklySlotsJson),
-      weekday,
-      parseSlots(config?.availableSlotsJson)
-    );
-    if (!slotsForDate.includes(String(time))) {
+    const txResult = await prisma.$transaction(async (tx) => {
+      await acquireAppointmentSlotLock(tx, normalizedDate, normalizedTime);
+
+      const config = await tx.studioConfig.findUnique({ where: { id: 1 } });
+      const slotsForDate = slotsForWeekday(
+        parseWeeklySlots(config?.weeklySlotsJson),
+        weekday,
+        parseSlots(config?.availableSlotsJson)
+      );
+      if (!slotsForDate.includes(normalizedTime)) {
+        return {
+          error: "Este horário não está disponível para a data selecionada.",
+          status: 409,
+        };
+      }
+
+      // Check if schedule is blocked
+      const blocks = await tx.scheduleBlock.findMany({
+        where: { date: normalizedDate },
+      });
+      if (blocks.some((b) => b.type === "dia")) {
+        return {
+          error:
+            "A agenda está fechada nesta data. Por favor, selecione outro dia.",
+          status: 409,
+        };
+      }
+
+      const [slotH, slotM] = normalizedTime.split(":").map(Number);
+      const slotMin = (slotH || 0) * 60 + (slotM || 0);
+      const periodBlocked = blocks.some((b) => {
+        if (b.type !== "horario") return false;
+        const [sh, sm] = b.startTime.split(":").map(Number);
+        const [eh, em] = b.endTime.split(":").map(Number);
+        return slotMin >= sh * 60 + sm && slotMin < eh * 60 + em;
+      });
+
+      if (periodBlocked) {
+        return {
+          error:
+            "Este horário foi bloqueado pela profissional. Escolha outro horário.",
+          status: 409,
+        };
+      }
+
+      // Check if slot is already booked
+      const existing = await tx.appointment.findFirst({
+        where: {
+          date: normalizedDate,
+          time: normalizedTime,
+          status: { in: [...ACTIVE_APPOINTMENT_STATUSES] },
+        },
+        select: { id: true },
+      });
+      if (existing) {
+        return {
+          error:
+            "Este horário acabou de ser reservado! Por favor, escolha outro horário disponível.",
+          status: 409,
+        };
+      }
+
+      const created = await tx.appointment.create({
+        data: {
+          service: { connect: { id: service.id } },
+          serviceName: service.name,
+          price: service.price,
+          duration: service.duration,
+          date: normalizedDate,
+          time: normalizedTime,
+          clientName: clientName.trim(),
+          clientPhone: normalizedPhone,
+          clientAddress: (clientAddress || "").trim(),
+          clientNotes: (clientNotes || "").trim(),
+          status: "agendado",
+        },
+      });
+
+      const formattedDate = normalizedDate.split("-").reverse().join("/");
+      const msg = `✨ *Novo Agendamento Confirmado!*\n\n👩 *Cliente:* ${clientName.trim()}\n💆‍♀️ *Procedimento:* ${service.name} (${formatCurrencyBR(service.price)})\n📅 *Data:* ${formattedDate} às *${normalizedTime}*\n📍 *Endereço (Domicílio):* ${(clientAddress || "").trim()}`;
+
+      await tx.whatsappEvent.create({
+        data: {
+          type: "novo_agendamento",
+          appointmentId: created.id,
+          clientName: clientName.trim(),
+          clientPhone: normalizedPhone,
+          serviceName: service.name,
+          date: normalizedDate,
+          time: normalizedTime,
+          message: msg,
+        },
+      });
+
+      return { appointment: created, formattedDate };
+    });
+
+    if ("error" in txResult) {
       return NextResponse.json(
-        { error: "Este horário não está disponível para a data selecionada." },
-        { status: 409 }
+        { error: txResult.error },
+        { status: txResult.status }
       );
     }
 
-    // Check if schedule is blocked
-    const blocks = await prisma.scheduleBlock.findMany({
-      where: { date },
-    });
-    if (blocks.some((b) => b.type === "dia")) {
-      return NextResponse.json(
-        { error: "A agenda está fechada nesta data. Por favor, selecione outro dia." },
-        { status: 409 }
-      );
-    }
-
-    const [slotH, slotM] = time.split(":").map(Number);
-    const slotMin = (slotH || 0) * 60 + (slotM || 0);
-    const periodBlocked = blocks.some((b) => {
-      if (b.type !== "horario") return false;
-      const [sh, sm] = b.startTime.split(":").map(Number);
-      const [eh, em] = b.endTime.split(":").map(Number);
-      return slotMin >= sh * 60 + sm && slotMin < eh * 60 + em;
-    });
-
-    if (periodBlocked) {
-      return NextResponse.json(
-        { error: "Este horário foi bloqueado pela profissional. Escolha outro horário." },
-        { status: 409 }
-      );
-    }
-
-    // Check if slot is already booked
-    const existing = await prisma.appointment.findFirst({
-      where: {
-        date,
-        time,
-        status: { in: ["agendado", "concluido"] },
-      },
-    });
-    if (existing) {
-      return NextResponse.json(
-        { error: "Este horário acabou de ser reservado! Por favor, escolha outro horário disponível." },
-        { status: 409 }
-      );
-    }
-
-    const appointment = await prisma.appointment.create({
-      data: {
-        service: { connect: { id: service.id } },
-        serviceName: service.name,
-        price: service.price,
-        duration: service.duration,
-        date,
-        time,
-        clientName: clientName.trim(),
-        clientPhone: normalizedPhone,
-        clientAddress: (clientAddress || "").trim(),
-        clientNotes: (clientNotes || "").trim(),
-        status: "agendado",
-      },
-    });
-
-    const formattedDate = date.split("-").reverse().join("/");
-    const msg = `✨ *Novo Agendamento Confirmado!*\n\n👩 *Cliente:* ${clientName.trim()}\n💆‍♀️ *Procedimento:* ${service.name} (${formatCurrencyBR(service.price)})\n📅 *Data:* ${formattedDate} às *${time}*\n📍 *Endereço (Domicílio):* ${(clientAddress || "").trim()}`;
-
-    await prisma.whatsappEvent.create({
-      data: {
-        type: "novo_agendamento",
-        appointmentId: appointment.id,
-        clientName: clientName.trim(),
-        clientPhone: normalizedPhone,
-        serviceName: service.name,
-        date,
-        time,
-        message: msg,
-      },
-    });
+    const { appointment, formattedDate } = txResult;
 
     await sendAdminPush({
       title: "Novo agendamento",
-      body: `${clientName.trim()} marcou ${service.name} para ${formattedDate} às ${time}.`,
+      body: `${clientName.trim()} marcou ${service.name} para ${formattedDate} às ${normalizedTime}.`,
       url: `/atendimento/${appointment.id}`,
       tag: `appointment-${appointment.id}`,
     });
@@ -194,6 +229,15 @@ export async function POST(req: NextRequest) {
       message: "Agendamento confirmado com sucesso!",
     });
   } catch (error) {
+    if (isUniqueSlotConstraintError(error)) {
+      return NextResponse.json(
+        {
+          error:
+            "Este horário acabou de ser reservado! Por favor, escolha outro horário disponível.",
+        },
+        { status: 409 }
+      );
+    }
     console.error("Error in POST /api/appointments:", error);
     return NextResponse.json(
       { error: "Erro interno ao registrar o agendamento." },
@@ -204,41 +248,88 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { id, clientPhone, date, time } = await req.json();
-    const phone = typeof clientPhone === "string" ? normalizePhone(clientPhone) : "";
-    const parsedDate = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(`${date}T12:00:00Z`) : new Date(NaN);
-    if (!Number.isInteger(Number(id)) || Number(id) <= 0 || phone.length < 10 || phone.length > 11 || !Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date || typeof time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
-      return NextResponse.json({ error: "Informe uma data e horário válidos." }, { status: 400 });
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json(
+        { error: "Informe uma data e horário válidos." },
+        { status: 400 }
+      );
     }
-    const result = await prisma.$transaction(async (tx) => {
-      const appointment = await tx.appointment.findUnique({ where: { id: Number(id) } });
-      if (!appointment || appointment.clientPhone !== phone) return { error: "Agendamento não encontrado para este número de WhatsApp.", status: 404 };
-      if (appointment.status !== "agendado") return { error: "Este agendamento já foi cancelado ou concluído.", status: 409 };
-      const config = await tx.studioConfig.findUnique({ where: { id: 1 } });
-      const slots = slotsForWeekday(parseWeeklySlots(config?.weeklySlotsJson), weekdayForDate(date)!, parseSlots(config?.availableSlotsJson));
-      const now = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date()).split(" ");
-      const minutes = (value: string) => { const [h, m] = value.split(":").map(Number); return h * 60 + m; };
-      if (!slots.includes(time) || date < now[0] || (date === now[0] && minutes(time) < minutes(now[1]) + (config?.minAdvanceHours ?? 1) * 60)) return { error: "Este horário não está disponível.", status: 409 };
-      const blocks = await tx.scheduleBlock.findMany({ where: { date } });
-      if (blocks.some((block) => block.type === "dia" || (block.type === "horario" && minutes(time) >= minutes(block.startTime) && minutes(time) < minutes(block.endTime)))) return { error: "Este horário está bloqueado.", status: 409 };
-      const occupied = await tx.appointment.findFirst({ where: { id: { not: appointment.id }, date, time, status: { in: ["agendado", "concluido"] } } });
-      if (occupied) return { error: "Este horário acabou de ser reservado. Escolha outro.", status: 409 };
-      if (date === appointment.date && time === appointment.time) return { error: "Escolha um horário diferente do atual.", status: 400 };
-      const updated = await tx.appointment.update({ where: { id: appointment.id }, data: { date, time } });
-      await tx.whatsappEvent.create({ data: { type: "remarcacao_cliente", appointmentId: appointment.id, clientName: appointment.clientName, clientPhone: phone, serviceName: appointment.serviceName, date, time, message: `📅 *Horário alterado pela cliente*\nCliente: ${appointment.clientName}\nProcedimento: ${appointment.serviceName}\nDe: ${appointment.date.split("-").reverse().join("/")} às ${appointment.time}\nPara: ${date.split("-").reverse().join("/")} às ${time}` } });
-      return { appointment: updated };
-    });
-    if ("error" in result) return NextResponse.json({ error: result.error }, { status: result.status });
-    await sendAdminPush({
-      title: "Horário alterado",
-      body: `${result.appointment.clientName} remarcou ${result.appointment.serviceName} para ${date.split("-").reverse().join("/")} às ${time}.`,
-      url: `/atendimento/${result.appointment.id}`,
-      tag: `appointment-${result.appointment.id}`,
-    }).catch((error) => console.error("Falha ao notificar remarcação:", error));
-    return NextResponse.json(result);
+
+    const parsed = parseAppointmentEditInput(body);
+    if ("error" in parsed) {
+      return NextResponse.json({ error: parsed.error }, { status: parsed.status });
+    }
+
+    const result = await prisma.$transaction((tx) =>
+      executeAppointmentEdit(
+        {
+          acquireSlotLock: (date, time) =>
+            acquireAppointmentSlotLock(tx, date, time),
+          findAppointmentById: (id) =>
+            tx.appointment.findUnique({ where: { id } }),
+          findServiceById: (id) =>
+            tx.service.findUnique({ where: { id } }),
+          findStudioConfig: () =>
+            tx.studioConfig.findUnique({ where: { id: 1 } }),
+          findScheduleBlocksByDate: (date) =>
+            tx.scheduleBlock.findMany({ where: { date } }),
+          findConflictingAppointment: ({ excludeId, date, time }) =>
+            tx.appointment.findFirst({
+              where: {
+                id: { not: excludeId },
+                date,
+                time,
+                status: { in: [...ACTIVE_APPOINTMENT_STATUSES] },
+              },
+              select: { id: true },
+            }),
+          updateAppointment: (id, data) =>
+            tx.appointment.update({
+              where: { id },
+              data: {
+                date: data.date,
+                time: data.time,
+                ...(data.serviceId !== undefined
+                  ? {
+                      service: { connect: { id: data.serviceId } },
+                      serviceName: data.serviceName,
+                      price: data.price,
+                      duration: data.duration,
+                    }
+                  : {}),
+              },
+            }),
+          createWhatsappEvent: (data) =>
+            tx.whatsappEvent.create({ data }),
+        },
+        parsed.input
+      )
+    );
+
+    if ("error" in result) {
+      return NextResponse.json({ error: result.error }, { status: result.status });
+    }
+
+    await sendAdminPush(result.pushPayload).catch((error) =>
+      console.error("Falha ao notificar alteração de agendamento:", error)
+    );
+
+    return NextResponse.json({ appointment: result.appointment });
   } catch (error) {
+    if (isUniqueSlotConstraintError(error)) {
+      return NextResponse.json(
+        { error: "Este horário acabou de ser reservado. Escolha outro." },
+        { status: 409 }
+      );
+    }
     console.error("Error in PUT /api/appointments:", error);
-    return NextResponse.json({ error: "Não foi possível alterar o horário. Tente novamente." }, { status: 500 });
+    return NextResponse.json(
+      { error: "Não foi possível alterar o agendamento. Tente novamente." },
+      { status: 500 }
+    );
   }
 }
 

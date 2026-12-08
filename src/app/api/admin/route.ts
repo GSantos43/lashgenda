@@ -14,6 +14,16 @@ import {
   parseSlots,
   parseWeeklySlots,
 } from "@/lib/schedule";
+import {
+  ACTIVE_APPOINTMENT_STATUSES,
+  REACTIVATE_SLOT_CONFLICT_MESSAGE,
+  SLOT_ALREADY_BOOKED_MESSAGE,
+  acquireAppointmentSlotLock,
+  executeAdminAppointmentUpdate,
+  executeAppointmentStatusUpdate,
+  executeManualAppointmentCreate,
+  isUniqueSlotConstraintError,
+} from "@/lib/appointment-slot";
 
 export interface StoredPasskey {
   id: string;
@@ -1607,56 +1617,198 @@ export async function POST(req: NextRequest) {
 
     // Appointments management
     if (action === "update_appointment_status") {
-      const { id, status, cancelReason } = body;
-      await prisma.appointment.update({
-        where: { id: Number(id) },
-        data: {
-          status,
-          cancelReason: cancelReason || "",
-          canceledBy: status === "cancelado" ? "profissional" : "",
-        },
-      });
-      return NextResponse.json({
-        success: true,
-        message: "Status do agendamento atualizado!",
-      });
+      try {
+        const result = await prisma.$transaction((tx) =>
+          executeAppointmentStatusUpdate(
+            {
+              acquireSlotLock: (date, time) =>
+                acquireAppointmentSlotLock(tx, date, time),
+              findAppointmentById: (id) =>
+                tx.appointment.findUnique({
+                  where: { id },
+                  select: { id: true, date: true, time: true, status: true },
+                }),
+              findConflictingAppointment: ({ excludeId, date, time }) =>
+                tx.appointment.findFirst({
+                  where: {
+                    id: { not: excludeId },
+                    date,
+                    time,
+                    status: { in: [...ACTIVE_APPOINTMENT_STATUSES] },
+                  },
+                  select: { id: true },
+                }),
+              updateAppointmentStatus: (id, data) =>
+                tx.appointment.update({ where: { id }, data }),
+            },
+            {
+              id: body.id,
+              status: body.status,
+              cancelReason: body.cancelReason,
+            }
+          )
+        );
+        if ("error" in result) {
+          return NextResponse.json(
+            { error: result.error },
+            { status: result.status }
+          );
+        }
+        return NextResponse.json({
+          success: true,
+          message: "Status do agendamento atualizado!",
+        });
+      } catch (err) {
+        if (isUniqueSlotConstraintError(err)) {
+          return NextResponse.json(
+            { error: REACTIVATE_SLOT_CONFLICT_MESSAGE },
+            { status: 409 }
+          );
+        }
+        throw err;
+      }
+    }
+
+    if (action === "update_appointment") {
+      try {
+        const result = await prisma.$transaction((tx) =>
+          executeAdminAppointmentUpdate(
+            {
+              acquireSlotLock: (date, time) =>
+                acquireAppointmentSlotLock(tx, date, time),
+              findAppointmentById: (id) =>
+                tx.appointment.findUnique({ where: { id } }),
+              findServiceById: (id) =>
+                tx.service.findUnique({ where: { id } }),
+              findConflictingAppointment: ({ excludeId, date, time }) =>
+                tx.appointment.findFirst({
+                  where: {
+                    id: { not: excludeId },
+                    date,
+                    time,
+                    status: { in: [...ACTIVE_APPOINTMENT_STATUSES] },
+                  },
+                  select: { id: true },
+                }),
+              updateAppointment: (id, data) =>
+                tx.appointment.update({
+                  where: { id },
+                  data: {
+                    ...(data.serviceId !== null
+                      ? { service: { connect: { id: data.serviceId } } }
+                      : {}),
+                    serviceName: data.serviceName,
+                    price: data.price,
+                    duration: data.duration,
+                    date: data.date,
+                    time: data.time,
+                    clientName: data.clientName,
+                    clientPhone: data.clientPhone,
+                    clientAddress: data.clientAddress,
+                    clientNotes: data.clientNotes,
+                  },
+                }),
+            },
+            {
+              id: body.id,
+              serviceId: body.serviceId,
+              price: body.price,
+              date: body.date,
+              time: body.time,
+              clientName: body.clientName,
+              clientPhone: body.clientPhone,
+              clientAddress: body.clientAddress,
+              clientNotes: body.clientNotes,
+            }
+          )
+        );
+        if ("error" in result) {
+          return NextResponse.json(
+            { error: result.error },
+            { status: result.status }
+          );
+        }
+        return NextResponse.json({
+          success: true,
+          appointment: result.appointment,
+          message: "Agendamento atualizado com sucesso!",
+        });
+      } catch (err) {
+        if (isUniqueSlotConstraintError(err)) {
+          return NextResponse.json(
+            { error: SLOT_ALREADY_BOOKED_MESSAGE },
+            { status: 409 }
+          );
+        }
+        throw err;
+      }
     }
 
     if (action === "create_manual_appointment") {
-      const {
-        serviceId,
-        date,
-        time,
-        clientName,
-        clientPhone,
-        clientAddress,
-        clientNotes,
-      } = body;
-      const service = await prisma.service.findUnique({
-        where: { id: Number(serviceId) },
-      });
-      if (!service) {
-        return NextResponse.json({ error: "Serviço inválido" }, { status: 400 });
+      try {
+        const result = await prisma.$transaction((tx) =>
+          executeManualAppointmentCreate(
+            {
+              acquireSlotLock: (date, time) =>
+                acquireAppointmentSlotLock(tx, date, time),
+              findServiceById: (id) =>
+                tx.service.findUnique({ where: { id } }),
+              findConflictingAppointment: ({ date, time }) =>
+                tx.appointment.findFirst({
+                  where: {
+                    date,
+                    time,
+                    status: { in: [...ACTIVE_APPOINTMENT_STATUSES] },
+                  },
+                  select: { id: true },
+                }),
+              createAppointment: (data) =>
+                tx.appointment.create({
+                  data: {
+                    service: { connect: { id: data.serviceId } },
+                    serviceName: data.serviceName,
+                    price: data.price,
+                    duration: data.duration,
+                    date: data.date,
+                    time: data.time,
+                    clientName: data.clientName,
+                    clientPhone: data.clientPhone,
+                    clientAddress: data.clientAddress,
+                    clientNotes: data.clientNotes,
+                    status: data.status,
+                  },
+                }),
+            },
+            {
+              serviceId: body.serviceId,
+              date: body.date,
+              time: body.time,
+              clientName: body.clientName,
+              clientPhone: body.clientPhone,
+              clientAddress: body.clientAddress,
+              clientNotes: body.clientNotes,
+            }
+          )
+        );
+        if ("error" in result) {
+          return NextResponse.json(
+            { error: result.error },
+            { status: result.status }
+          );
+        }
+        return NextResponse.json({
+          success: true,
+          message: "Agendamento manual criado!",
+        });
+      } catch (err) {
+        if (isUniqueSlotConstraintError(err)) {
+          return NextResponse.json(
+            { error: SLOT_ALREADY_BOOKED_MESSAGE },
+            { status: 409 }
+          );
+        }
+        throw err;
       }
-      await prisma.appointment.create({
-        data: {
-          service: { connect: { id: service.id } },
-          serviceName: service.name,
-          price: service.price,
-          duration: service.duration,
-          date,
-          time,
-          clientName: clientName.trim(),
-          clientPhone: normalizePhone(clientPhone),
-          clientAddress: (clientAddress || "").trim(),
-          clientNotes: clientNotes || "",
-          status: "agendado",
-        },
-      });
-      return NextResponse.json({
-        success: true,
-        message: "Agendamento manual criado!",
-      });
     }
 
     if (action === "delete_appointment") {

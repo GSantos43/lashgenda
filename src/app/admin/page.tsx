@@ -46,6 +46,17 @@ import { AnimatedModal } from "@/components/AnimatedModal";
 import { ScrollArea } from "@/components/ScrollArea";
 import { PushNotificationsControl } from "@/components/PushNotificationsControl";
 import { useNavigationLoader } from "@/components/NavigationLoader";
+import {
+  isActiveAppointmentStatus,
+  normalizeAppointmentTime,
+} from "@/lib/appointment-slot";
+import {
+  calculateFinanceSummary,
+  getMonthBounds,
+  shiftMonthYear,
+  type FinancePeriodFilter,
+} from "@/lib/finance-summary";
+import { buildAppointmentReminderMessage } from "@/lib/whatsapp-message";
 
 interface PasskeyItem {
   id: string;
@@ -433,7 +444,10 @@ export default function AdminDashboardPage() {
   const [newBlockedPhone, setNewBlockedPhone] = useState("");
   const [newBlockedName, setNewBlockedName] = useState("");
 
-  // Financeiro week reference
+  // Financeiro period filter & references
+  const [financeFilter, setFinanceFilter] =
+    useState<FinancePeriodFilter>("mes");
+  const [financeMonthYear, setFinanceMonthYear] = useState<string>("");
   const [financeWeekDate, setFinanceWeekDate] = useState<string>("");
   const [showValueCards, setShowValueCards] = useState(true);
   const [homeDisplayMode, setHomeDisplayMode] = useState<"clientes" | "tudo">(
@@ -748,6 +762,7 @@ export default function AdminDashboardPage() {
     setTodayStr(today);
     setAgendaDate(today);
     setAgendaMonthYear(today.slice(0, 7));
+    setFinanceMonthYear(today.slice(0, 7));
     setFinanceWeekDate(today);
     setManualAppt((prev) => ({ ...prev, date: today }));
     setNewBlock((prev) => ({ ...prev, date: today }));
@@ -2034,39 +2049,34 @@ export default function AdminDashboardPage() {
   // First scheduled (next active) appointment gets the left black accent bar & green dot
   const nextActiveAppointmentId = remainingToday[0]?.id ?? null;
 
-  // Weekly Financial Summary for Configurações -> Financeiro
-  const getWeekBounds = (refDateStr: string) => {
-    if (!refDateStr || !refDateStr.includes("-")) {
-      return { start: "2026-01-01", end: "2026-01-07" };
-    }
-    const [y, m, d] = refDateStr.split("-").map(Number);
-    const dt = new Date(y, (m || 1) - 1, d || 1);
-    const day = dt.getDay();
-    const diffToMonday = day === 0 ? -6 : 1 - day;
-    const monday = new Date(dt);
-    monday.setDate(dt.getDate() + diffToMonday);
-    const sunday = new Date(monday);
-    sunday.setDate(monday.getDate() + 6);
-    const fmt = (dateObj: Date) => dateObj.toISOString().slice(0, 10);
-    return { start: fmt(monday), end: fmt(sunday) };
-  };
+  const normalizedManualTime = normalizeAppointmentTime(manualAppt.time);
+  const manualSlotConflict =
+    manualAppt.date && normalizedManualTime
+      ? appointments.find(
+          (appt) =>
+            appt.date === manualAppt.date &&
+            normalizeAppointmentTime(appt.time) === normalizedManualTime &&
+            isActiveAppointmentStatus(appt.status)
+        ) || null
+      : null;
 
-  const weekBounds = getWeekBounds(financeWeekDate);
-  const weekAppointments = appointments.filter(
-    (a) => a.date >= weekBounds.start && a.date <= weekBounds.end
-  );
-  const completedWeek = weekAppointments.filter(
-    (a) => a.status === "concluido"
-  );
-  const scheduledWeek = weekAppointments.filter((a) => a.status === "agendado");
-  const totalRevenueCompleted = completedWeek.reduce(
-    (acc, cur) => acc + cur.price,
-    0
-  );
-  const totalRevenueProjected = scheduledWeek.reduce(
-    (acc, cur) => acc + cur.price,
-    0
-  );
+  // Financial Summary (Mês / Semana) for Configurações -> Caixa
+  const activeFinanceMonthYear =
+    financeMonthYear || (todayStr ? todayStr.slice(0, 7) : "2026-01");
+  const financeMonthBounds = getMonthBounds(activeFinanceMonthYear);
+  const financeSummary = calculateFinanceSummary({
+    appointments,
+    filter: financeFilter,
+    monthYear: activeFinanceMonthYear,
+    weekRefDate: financeWeekDate,
+  });
+  const financeProgressPct =
+    financeSummary.total > 0
+      ? Math.min(
+          100,
+          Math.round((financeSummary.received / financeSummary.total) * 100)
+        )
+      : 0;
 
   const firstName = (config?.professionalName?.trim() || config?.adminUsername?.trim() || username.trim() || "Isabele").split(" ")[0];
   const shortStudioTitle = (config?.studioName || "BelleLash")
@@ -4193,7 +4203,7 @@ export default function AdminDashboardPage() {
               >
                 {[
                   { id: "linktree", label: "Estúdio & Bio" },
-                  { id: "financeiro", label: "Caixa Semanal" },
+                  { id: "financeiro", label: "Caixa" },
                   { id: "clientes", label: "Segurança" },
                 ].map((st) => (
                   <button
@@ -4362,47 +4372,169 @@ export default function AdminDashboardPage() {
               {configSubTab === "financeiro" && (
                 <div key="sub-financeiro" className="space-y-6">
                   <section className="p-5 rounded-[24px] bg-white shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4 animate-card smooth-card">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h3 className="text-sm font-extrabold text-[#111111]">
-                          Caixa da Semana
-                        </h3>
-                        <p className="text-[11px] text-[#78716C]">
-                          {weekBounds.start.split("-").reverse().join("/")} a{" "}
-                          {weekBounds.end.split("-").reverse().join("/")}
-                        </p>
+                    {/* Filtro de Período: Mês ou Semana */}
+                    <div className="flex items-center justify-between gap-3">
+                      <h3 className="text-sm font-extrabold text-[#111111]">
+                        {financeFilter === "mes"
+                          ? "Caixa do Mês"
+                          : "Caixa da Semana"}
+                      </h3>
+                      <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F4F1EC] shrink-0">
+                        {(
+                          [
+                            { id: "mes", label: "Mês" },
+                            { id: "semana", label: "Semana" },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setFinanceFilter(opt.id)}
+                            className={`px-3 py-1.5 rounded-lg text-[11px] font-bold smooth-press cursor-pointer transition ${
+                              financeFilter === opt.id
+                                ? "bg-[#141519] text-white shadow-2xs"
+                                : "text-[#78716C] hover:text-[#111111]"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
                       </div>
-                      <DatePicker
-                        variant="compact"
-                        title="Semana de Referência"
-                        value={financeWeekDate}
-                        onChange={(d) => setFinanceWeekDate(d)}
-                      />
                     </div>
 
+                    {/* Seletor do Período Ativo */}
+                    {financeFilter === "mes" ? (
+                      <div className="p-2.5 rounded-2xl bg-[#FAF8F5] border border-[#EFECE6] flex items-center justify-between">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFinanceMonthYear(
+                              shiftMonthYear(activeFinanceMonthYear, -1)
+                            )
+                          }
+                          aria-label="Mês anterior"
+                          className="w-8 h-8 rounded-xl bg-white border border-[#E5E0D8] hover:bg-[#F3EFEA] flex items-center justify-center text-[#111111] smooth-press cursor-pointer"
+                        >
+                          <ChevronLeft className="w-4 h-4 stroke-[2.2]" />
+                        </button>
+
+                        <div className="text-center">
+                          <span className="block text-[13px] font-extrabold text-[#111111] tracking-tight">
+                            {MONTHS_PT[financeMonthBounds.monthIndex]}{" "}
+                            {financeMonthBounds.year}
+                          </span>
+                          <span className="block text-[10px] font-semibold text-[#78716C]">
+                            {financeSummary.start
+                              .split("-")
+                              .reverse()
+                              .join("/")}{" "}
+                            a{" "}
+                            {financeSummary.end.split("-").reverse().join("/")}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFinanceMonthYear(
+                              shiftMonthYear(activeFinanceMonthYear, 1)
+                            )
+                          }
+                          aria-label="Próximo mês"
+                          className="w-8 h-8 rounded-xl bg-white border border-[#E5E0D8] hover:bg-[#F3EFEA] flex items-center justify-center text-[#111111] smooth-press cursor-pointer"
+                        >
+                          <ChevronRight className="w-4 h-4 stroke-[2.2]" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="p-2.5 px-3 rounded-2xl bg-[#FAF8F5] border border-[#EFECE6] flex items-center justify-between gap-2">
+                        <div>
+                          <span className="block text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+                            Período
+                          </span>
+                          <p className="text-xs font-extrabold text-[#111111]">
+                            {financeSummary.start
+                              .split("-")
+                              .reverse()
+                              .join("/")}{" "}
+                            a{" "}
+                            {financeSummary.end.split("-").reverse().join("/")}
+                          </p>
+                        </div>
+                        <DatePicker
+                          variant="compact"
+                          title="Semana de Referência"
+                          value={financeWeekDate}
+                          onChange={(d) => setFinanceWeekDate(d)}
+                        />
+                      </div>
+                    )}
+
+                    {/* Cards: Arrecadado, Restante e Total */}
                     <div className="grid grid-cols-2 gap-2.5">
                       <div className="p-4 rounded-2xl bg-[#141519] text-white smooth-press">
                         <span className="text-[11px] text-[#A1A1AA]">
-                          Recebido Semana
+                          Arrecadado
                         </span>
                         <p className="text-xl font-extrabold text-[#10B981] mt-1">
-                          {formatBRLCompact(totalRevenueCompleted)}
+                          {formatBRLCompact(financeSummary.received)}
                         </p>
                         <span className="text-[10px] text-[#A1A1AA]">
-                          {completedWeek.length} concluídos
+                          {financeSummary.completedAppointments.length}{" "}
+                          {financeSummary.completedAppointments.length === 1
+                            ? "concluído"
+                            : "concluídos"}
                         </span>
                       </div>
                       <div className="p-4 rounded-2xl bg-[#F4F1EC] text-[#111111] smooth-press">
                         <span className="text-[11px] text-[#78716C]">
-                          A Receber Semana
+                          Falta Receber
                         </span>
                         <p className="text-xl font-extrabold text-[#111111] mt-1">
-                          {formatBRLCompact(totalRevenueProjected)}
+                          {formatBRLCompact(financeSummary.remaining)}
                         </p>
                         <span className="text-[10px] text-[#78716C]">
-                          {scheduledWeek.length} agendados
+                          {financeSummary.scheduledAppointments.length}{" "}
+                          {financeSummary.scheduledAppointments.length === 1
+                            ? "agendado"
+                            : "agendados"}
                         </span>
                       </div>
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-[#FAF8F5] border border-[#E5E0D8] space-y-2.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <span className="block text-[11px] font-bold text-[#78716C]">
+                            {financeFilter === "mes"
+                              ? "Total do Mês"
+                              : "Total da Semana"}
+                          </span>
+                          <span className="block text-[10px] font-semibold text-[#A8A29E]">
+                            {financeSummary.billableAppointments.length}{" "}
+                            {financeSummary.billableAppointments.length === 1
+                              ? "atendimento previsto"
+                              : "atendimentos previstos"}
+                          </span>
+                        </div>
+                        <p className="text-xl font-extrabold text-[#111111]">
+                          {formatBRLCompact(financeSummary.total)}
+                        </p>
+                      </div>
+                      {financeSummary.total > 0 && (
+                        <div className="space-y-1">
+                          <div className="w-full h-1.5 rounded-full bg-[#E7E2DA] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#10B981] transition-all duration-300"
+                              style={{ width: `${financeProgressPct}%` }}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] font-semibold text-[#78716C]">
+                            <span>{financeProgressPct}% recebido</span>
+                            <span>{100 - financeProgressPct}% restante</span>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </section>
 
@@ -4421,31 +4553,22 @@ export default function AdminDashboardPage() {
                       className="p-5 rounded-[24px] bg-white shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-3 animate-card smooth-card"
                       style={{ animationDelay: "110ms" }}
                     >
-                      {weekAppointments.filter(
-                        (a) => a.status === "concluido" || a.status === "agendado"
-                      ).length === 0 ? (
+                      {financeSummary.billableAppointments.length === 0 ? (
                         <div className="py-6 text-center space-y-1">
                           <p className="text-xs font-bold text-[#111111]">
-                            Nenhum procedimento nesta semana
+                            {financeFilter === "mes"
+                              ? "Nenhum procedimento neste mês"
+                              : "Nenhum procedimento nesta semana"}
                           </p>
                           <p className="text-[11px] text-[#78716C]">
-                            Selecione outra data acima para consultar o histórico de pagamentos.
+                            {financeFilter === "mes"
+                              ? "Selecione outro mês acima para consultar o histórico de pagamentos."
+                              : "Selecione outra data acima para consultar o histórico de pagamentos."}
                           </p>
                         </div>
                       ) : (
                         <div className="space-y-2.5">
-                          {[...weekAppointments]
-                            .filter(
-                              (a) =>
-                                a.status === "concluido" ||
-                                a.status === "agendado"
-                            )
-                            .sort((a, b) => {
-                              if (a.date !== b.date)
-                                return b.date.localeCompare(a.date);
-                              return b.time.localeCompare(a.time);
-                            })
-                            .map((appt) => {
+                          {financeSummary.billableAppointments.map((appt) => {
                               const isPaid = appt.status === "concluido";
                               const shortDate = appt.date
                                 .split("-")
@@ -5569,7 +5692,12 @@ export default function AdminDashboardPage() {
                 onClick={() =>
                   openWhatsAppClient(
                     selectedAppointment.clientPhone,
-                    `Olá ${selectedAppointment.clientName}! ✨ Passando para confirmar seu horário de *${selectedAppointment.serviceName}* às *${selectedAppointment.time}*.`
+                    buildAppointmentReminderMessage({
+                      clientName: selectedAppointment.clientName,
+                      serviceName: selectedAppointment.serviceName,
+                      date: selectedAppointment.date,
+                      time: selectedAppointment.time,
+                    })
                   )
                 }
                 className="py-3.5 px-3 rounded-2xl bg-[#F4F1EC] hover:bg-[#E7E2DA] text-[#111111] font-bold text-xs flex items-center justify-center gap-1.5 smooth-press cursor-pointer"
@@ -5842,6 +5970,16 @@ export default function AdminDashboardPage() {
                 </div>
               </div>
 
+              {manualSlotConflict && (
+                <p
+                  role="alert"
+                  className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-xl px-3 py-2"
+                >
+                  Já existe um agendamento ativo neste dia e horário (
+                  {manualSlotConflict.clientName}). Escolha outro horário.
+                </p>
+              )}
+
               <div>
                 <label className="text-[10px] font-bold uppercase text-[#78716C] block mb-1">
                   Nome da Cliente
@@ -6060,7 +6198,11 @@ export default function AdminDashboardPage() {
 
               <button
                 type="button"
-                disabled={busyAction === "manual-appt" || !manualAppt.serviceId}
+                disabled={
+                  busyAction === "manual-appt" ||
+                  !manualAppt.serviceId ||
+                  Boolean(manualSlotConflict)
+                }
                 onClick={() =>
                   runAdminAction(
                     "manual-appt",
@@ -6151,7 +6293,9 @@ export default function AdminDashboardPage() {
                       {!isRead && (
                         <span className="w-2 h-2 rounded-full bg-[#10B981] shrink-0" />
                       )}
-                      {(!isRead || ev.type === "cancelamento_cliente") && (
+                      {(!isRead ||
+                        ev.type === "cancelamento_cliente" ||
+                        ev.type === "remarcacao_cliente") && (
                         <span
                           className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-full ${
                             ev.type === "cancelamento_cliente"
@@ -6161,6 +6305,8 @@ export default function AdminDashboardPage() {
                         >
                           {ev.type === "cancelamento_cliente"
                             ? "Desmarcado"
+                            : ev.type === "remarcacao_cliente"
+                            ? "Agendamento alterado"
                             : "Novo Agendamento"}
                         </span>
                       )}

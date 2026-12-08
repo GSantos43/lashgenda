@@ -292,7 +292,11 @@ export default function AdminNotificacoesPage() {
                               : "bg-emerald-100 text-emerald-700"
                           }`}
                         >
-                          {ev.type === "cancelamento_cliente" ? "Desmarcado" : ev.type === "remarcacao_cliente" ? "Horário alterado" : "Novo Agendamento"}
+                          {ev.type === "cancelamento_cliente"
+                            ? "Desmarcado"
+                            : ev.type === "remarcacao_cliente"
+                            ? "Agendamento alterado"
+                            : "Novo Agendamento"}
                         </span>
                       )}
                       <span className="text-[10px] font-semibold text-[#A8A29E]">
