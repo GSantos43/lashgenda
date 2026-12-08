@@ -13,10 +13,12 @@ import { usePathname, useSearchParams } from "next/navigation";
 
 interface NavigationLoaderContextValue {
   startNavigation: () => void;
+  hasInAppHistory: boolean;
 }
 
 const NavigationLoaderContext = createContext<NavigationLoaderContextValue>({
   startNavigation: () => undefined,
+  hasInAppHistory: false,
 });
 
 export function useNavigationLoader() {
@@ -28,15 +30,20 @@ export function NavigationLoader({ children }: { children: ReactNode }) {
   const searchParams = useSearchParams();
   const [isLoading, setIsLoading] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
+  const [hasInAppHistory, setHasInAppHistory] = useState(false);
+  const isLoadingRef = useRef(false);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const safetyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previousLocation = useRef<string | null>(null);
+  const previousPathname = useRef<string | null>(null);
   const location = `${pathname}?${searchParams.toString()}`;
 
   const finishNavigation = useCallback(() => {
     if (safetyTimer.current) clearTimeout(safetyTimer.current);
+    if (!isLoadingRef.current) return;
     setIsLeaving(true);
     closeTimer.current = setTimeout(() => {
+      isLoadingRef.current = false;
       setIsLoading(false);
       setIsLeaving(false);
     }, 180);
@@ -45,17 +52,26 @@ export function NavigationLoader({ children }: { children: ReactNode }) {
   const startNavigation = useCallback(() => {
     if (closeTimer.current) clearTimeout(closeTimer.current);
     if (safetyTimer.current) clearTimeout(safetyTimer.current);
+    isLoadingRef.current = true;
     setIsLeaving(false);
     setIsLoading(true);
     safetyTimer.current = setTimeout(finishNavigation, 12_000);
   }, [finishNavigation]);
 
   useEffect(() => {
+    if (
+      previousPathname.current !== null &&
+      previousPathname.current !== pathname
+    ) {
+      setHasInAppHistory(true);
+    }
+    previousPathname.current = pathname;
+
     if (previousLocation.current !== null && previousLocation.current !== location) {
       finishNavigation();
     }
     previousLocation.current = location;
-  }, [finishNavigation, location]);
+  }, [finishNavigation, location, pathname]);
 
   useEffect(() => {
     const handleClick = (event: MouseEvent) => {
@@ -102,7 +118,7 @@ export function NavigationLoader({ children }: { children: ReactNode }) {
   );
 
   return (
-    <NavigationLoaderContext.Provider value={{ startNavigation }}>
+    <NavigationLoaderContext.Provider value={{ startNavigation, hasInAppHistory }}>
       {children}
       <div
         aria-live="polite"

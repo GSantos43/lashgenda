@@ -57,6 +57,15 @@ import {
   type FinancePeriodFilter,
 } from "@/lib/finance-summary";
 import { buildAppointmentReminderMessage } from "@/lib/whatsapp-message";
+import {
+  buildAdminNavUrl,
+  parseAdminNavFromSearch,
+  type AdminAgendaSubTab,
+  type AdminBottomTab,
+  type AdminConfigSubTab,
+  type AdminNavState,
+  type SuperAdminTab,
+} from "@/lib/admin-navigation";
 
 interface PasskeyItem {
   id: string;
@@ -762,12 +771,18 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     const today = getTodayStr();
+    const initialNav = parseAdminNavFromSearch(window.location.search);
     setTodayStr(today);
-    setAgendaDate(today);
-    setAgendaMonthYear(today.slice(0, 7));
+    setBottomTab(initialNav.bottomTab);
+    setAgendaSubTab(initialNav.agendaSubTab);
+    setConfigSubTab(initialNav.configSubTab);
+    setSuperTab(initialNav.superTab);
+    setSuperViewStudioMode(initialNav.superViewStudioMode);
+    setAgendaDate(initialNav.agendaDate || today);
+    setAgendaMonthYear((initialNav.agendaDate || today).slice(0, 7));
     setFinanceMonthYear(today.slice(0, 7));
     setFinanceWeekDate(today);
-    setManualAppt((prev) => ({ ...prev, date: today }));
+    setManualAppt((prev) => ({ ...prev, date: initialNav.agendaDate || today }));
     setNewBlock((prev) => ({ ...prev, date: today }));
     try {
       const savedFilter = localStorage.getItem("lash_agenda_only_scheduled");
@@ -783,6 +798,85 @@ export default function AdminDashboardPage() {
     }
     loadAdminData();
   }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      if (window.location.pathname !== "/admin") return;
+      const parsed = parseAdminNavFromSearch(window.location.search);
+      setBottomTab(parsed.bottomTab);
+      setAgendaSubTab(parsed.agendaSubTab);
+      setConfigSubTab(parsed.configSubTab);
+      setSuperTab(parsed.superTab);
+      setSuperViewStudioMode(parsed.superViewStudioMode);
+      setAgendaDate(parsed.agendaDate || getTodayStr());
+      setShowNotificationsModal(false);
+      setSelectedAppointment(null);
+      setConfirmCancelAppointment(null);
+      setShowManualModal(false);
+      setEditingService(null);
+      setEditingLink(null);
+    };
+
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  const navigateAdminView = (
+    patch: Partial<AdminNavState>,
+    options?: { replace?: boolean; role?: "admin" | "superadmin" }
+  ) => {
+    const effectiveRole = options?.role ?? userRole;
+    const nextBottomTab: AdminBottomTab = patch.bottomTab ?? bottomTab;
+    const nextAgendaSubTab: AdminAgendaSubTab =
+      patch.agendaSubTab ?? agendaSubTab;
+    const nextConfigSubTab: AdminConfigSubTab =
+      patch.configSubTab ?? configSubTab;
+    const nextSuperTab: SuperAdminTab = patch.superTab ?? superTab;
+    const nextSuperViewStudioMode =
+      patch.superViewStudioMode ?? superViewStudioMode;
+    const nextAgendaDate =
+      patch.agendaDate !== undefined ? patch.agendaDate : agendaDate;
+
+    setBottomTab(nextBottomTab);
+    setAgendaSubTab(nextAgendaSubTab);
+    setConfigSubTab(nextConfigSubTab);
+    setSuperTab(nextSuperTab);
+    setSuperViewStudioMode(nextSuperViewStudioMode);
+    if (patch.agendaDate !== undefined) {
+      setAgendaDate(patch.agendaDate);
+    }
+
+    if (typeof window === "undefined") return;
+
+    const nextUrl = buildAdminNavUrl(
+      {
+        bottomTab: nextBottomTab,
+        agendaSubTab: nextAgendaSubTab,
+        configSubTab: nextConfigSubTab,
+        superTab: nextSuperTab,
+        superViewStudioMode: nextSuperViewStudioMode,
+        agendaDate:
+          nextBottomTab === "inicio" &&
+          nextAgendaDate &&
+          nextAgendaDate !== todayStr
+            ? nextAgendaDate
+            : undefined,
+      },
+      effectiveRole
+    );
+
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (options?.replace) {
+      if (nextUrl !== currentUrl) {
+        window.history.replaceState(window.history.state, "", nextUrl);
+      }
+      return;
+    }
+
+    if (nextUrl !== currentUrl) {
+      window.history.pushState(window.history.state, "", nextUrl);
+    }
+  };
 
   // Keep manualAppt.clientAddress synchronized whenever Geoapify street, number, or complement changes
   useEffect(() => {
@@ -974,7 +1068,16 @@ export default function AdminDashboardPage() {
             setLoginAnimStage("idle");
             return;
           }
-          setBottomTab("inicio");
+          navigateAdminView(
+            {
+              bottomTab: "inicio",
+              agendaSubTab: "agenda",
+              configSubTab: "linktree",
+              superTab: "visao_geral",
+              superViewStudioMode: false,
+            },
+            { replace: true }
+          );
           setEnterKey((k) => k + 1);
           setAuthenticated(true);
           setLoginAnimStage("idle");
@@ -1369,7 +1472,16 @@ export default function AdminDashboardPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "logout" }),
     });
-    setBottomTab("inicio");
+    navigateAdminView(
+      {
+        bottomTab: "inicio",
+        agendaSubTab: "agenda",
+        configSubTab: "linktree",
+        superTab: "visao_geral",
+        superViewStudioMode: false,
+      },
+      { replace: true }
+    );
     setPassword("");
     setAuthenticated(false);
     setBusyAction(null);
@@ -2120,7 +2232,7 @@ export default function AdminDashboardPage() {
             <div className="flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => setSuperViewStudioMode(true)}
+                onClick={() => navigateAdminView({ superViewStudioMode: true })}
                 aria-label="Abrir Painel da Profissional"
                 title="Abrir Painel da Profissional"
                 className="w-10 h-10 rounded-full bg-[#F4F1EC] hover:bg-[#EAE5DD] flex items-center justify-center text-[#111111] smooth-press cursor-pointer"
@@ -2258,7 +2370,7 @@ export default function AdminDashboardPage() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setSuperTab("contas")}
+                      onClick={() => navigateAdminView({ superTab: "contas" })}
                       className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E5E0D8] font-bold text-[11px] smooth-press cursor-pointer"
                     >
                       Editar
@@ -2283,7 +2395,7 @@ export default function AdminDashboardPage() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setSuperTab("contas")}
+                      onClick={() => navigateAdminView({ superTab: "contas" })}
                       className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E5E0D8] font-bold text-[11px] smooth-press cursor-pointer"
                     >
                       Editar
@@ -2296,7 +2408,9 @@ export default function AdminDashboardPage() {
               <div className="grid grid-cols-2 gap-2.5 animate-card">
                 <button
                   type="button"
-                  onClick={() => setSuperTab("smtp_seguranca")}
+                  onClick={() =>
+                    navigateAdminView({ superTab: "smtp_seguranca" })
+                  }
                   className="p-4 rounded-[22px] bg-white border border-[#EFECE6] hover:bg-[#F4F1EC] text-left space-y-1 smooth-press cursor-pointer"
                 >
                   <Mail className="w-4 h-4 text-[#111111]" />
@@ -2310,7 +2424,9 @@ export default function AdminDashboardPage() {
 
                 <button
                   type="button"
-                  onClick={() => setSuperViewStudioMode(true)}
+                  onClick={() =>
+                    navigateAdminView({ superViewStudioMode: true })
+                  }
                   className="p-4 rounded-[22px] bg-white border border-[#EFECE6] hover:bg-[#F4F1EC] text-left space-y-1 smooth-press cursor-pointer"
                 >
                   <Calendar className="w-4 h-4 text-[#111111]" />
@@ -2944,7 +3060,9 @@ export default function AdminDashboardPage() {
                 <div className="space-y-2">
                   <button
                     type="button"
-                    onClick={() => setSuperViewStudioMode(true)}
+                    onClick={() =>
+                      navigateAdminView({ superViewStudioMode: true })
+                    }
                     className="w-full py-3 px-4 rounded-xl bg-[#FAF8F5] hover:bg-[#EFECE6] border border-[#E5E0D8] text-[#111111] font-bold text-xs flex items-center justify-between smooth-press cursor-pointer"
                   >
                     <span>Acessar Painel Operacional da Profissional</span>
@@ -2975,7 +3093,7 @@ export default function AdminDashboardPage() {
             <div className="max-w-[440px] mx-auto px-5 pt-2.5 pb-3.5 flex items-center justify-between">
               <button
                 type="button"
-                onClick={() => setSuperTab("visao_geral")}
+                onClick={() => navigateAdminView({ superTab: "visao_geral" })}
                 className={`flex flex-col items-center justify-center gap-1.5 py-1.5 px-2.5 smooth-press cursor-pointer ${
                   superTab === "visao_geral"
                     ? "text-[#111111] font-extrabold scale-105"
@@ -2988,7 +3106,7 @@ export default function AdminDashboardPage() {
 
               <button
                 type="button"
-                onClick={() => setSuperTab("contas")}
+                onClick={() => navigateAdminView({ superTab: "contas" })}
                 className={`flex flex-col items-center justify-center gap-1.5 py-1.5 px-2.5 smooth-press cursor-pointer ${
                   superTab === "contas"
                     ? "text-[#111111] font-extrabold scale-105"
@@ -3001,7 +3119,9 @@ export default function AdminDashboardPage() {
 
               <button
                 type="button"
-                onClick={() => setSuperTab("smtp_seguranca")}
+                onClick={() =>
+                  navigateAdminView({ superTab: "smtp_seguranca" })
+                }
                 className={`flex flex-col items-center justify-center gap-1.5 py-1.5 px-2.5 smooth-press cursor-pointer ${
                   superTab === "smtp_seguranca"
                     ? "text-[#111111] font-extrabold scale-105"
@@ -3014,7 +3134,7 @@ export default function AdminDashboardPage() {
 
               <button
                 type="button"
-                onClick={() => setSuperTab("sistema")}
+                onClick={() => navigateAdminView({ superTab: "sistema" })}
                 className={`flex flex-col items-center justify-center gap-1.5 py-1.5 px-2.5 smooth-press cursor-pointer ${
                   superTab === "sistema"
                     ? "text-[#111111] font-extrabold scale-105"
@@ -3052,7 +3172,9 @@ export default function AdminDashboardPage() {
             {userRole === "superadmin" && superViewStudioMode && (
               <button
                 type="button"
-                onClick={() => setSuperViewStudioMode(false)}
+                onClick={() =>
+                  navigateAdminView({ superViewStudioMode: false })
+                }
                 aria-label="Voltar ao SuperAdmin"
                 title="Voltar ao SuperAdmin"
                 className="w-9 h-9 -ml-1.5 rounded-full bg-[#F4F1EC] hover:bg-[#EAE5DD] flex items-center justify-center text-[#111111] smooth-press cursor-pointer"
@@ -3111,7 +3233,9 @@ export default function AdminDashboardPage() {
             {/* Right Profile Avatar Circle */}
             <button
               type="button"
-              onClick={() => setBottomTab("configuracoes")}
+              onClick={() =>
+                navigateAdminView({ bottomTab: "configuracoes" })
+              }
               aria-label="Configurações"
               className="w-10 h-10 rounded-full overflow-hidden border border-[#E5E0D8] shadow-2xs shrink-0 smooth-press cursor-pointer"
             >
@@ -3479,10 +3603,12 @@ export default function AdminDashboardPage() {
 
               <button
                 type="button"
-                onClick={() => {
-                  setAgendaSubTab("configuracoes");
-                  setBottomTab("agenda");
-                }}
+                onClick={() =>
+                  navigateAdminView({
+                    bottomTab: "agenda",
+                    agendaSubTab: "configuracoes",
+                  })
+                }
                 className="py-4 px-4 rounded-[20px] bg-white hover:bg-[#F4F1EC] border border-[#E5E0D8] text-[#111111] font-bold text-[14px] flex items-center justify-center gap-2 shadow-2xs smooth-press cursor-pointer"
               >
                 <SlidersHorizontal className="w-4 h-4 stroke-[2.2]" />
@@ -3653,7 +3779,10 @@ export default function AdminDashboardPage() {
                   key={tab.id}
                   type="button"
                   onClick={() =>
-                    setAgendaSubTab(tab.id as "agenda" | "configuracoes")
+                    navigateAdminView({
+                      bottomTab: "agenda",
+                      agendaSubTab: tab.id as "agenda" | "configuracoes",
+                    })
                   }
                   className={`py-2.5 px-3 rounded-xl text-xs font-bold smooth-press cursor-pointer ${
                     agendaSubTab === tab.id
@@ -3790,10 +3919,12 @@ export default function AdminDashboardPage() {
                           <button
                             key={d.fullDate}
                             type="button"
-                            onClick={() => {
-                              setAgendaDate(d.fullDate);
-                              setBottomTab("inicio");
-                            }}
+                            onClick={() =>
+                              navigateAdminView({
+                                bottomTab: "inicio",
+                                agendaDate: d.fullDate,
+                              })
+                            }
                             className={`w-full p-3.5 rounded-[20px] flex items-center justify-between gap-3 text-left smooth-card smooth-press cursor-pointer border ${
                               d.isToday
                                 ? "bg-white border-[#141519] shadow-[0_4px_14px_rgba(0,0,0,0.04)]"
@@ -4213,9 +4344,13 @@ export default function AdminDashboardPage() {
                     key={st.id}
                     type="button"
                     onClick={() =>
-                      setConfigSubTab(
-                        st.id as "linktree" | "financeiro" | "clientes"
-                      )
+                      navigateAdminView({
+                        bottomTab: "configuracoes",
+                        configSubTab: st.id as
+                          | "linktree"
+                          | "financeiro"
+                          | "clientes",
+                      })
                     }
                     className={`py-2 px-2 rounded-xl text-xs font-bold smooth-press cursor-pointer ${
                       configSubTab === st.id
@@ -5144,7 +5279,7 @@ export default function AdminDashboardPage() {
             {/* Início (Lotus / Leaf Icon) */}
             <button
               type="button"
-              onClick={() => setBottomTab("inicio")}
+              onClick={() => navigateAdminView({ bottomTab: "inicio" })}
               className={`flex flex-col items-center justify-center gap-1.5 py-1.5 px-3 smooth-press cursor-pointer ${
                 bottomTab === "inicio"
                   ? "text-[#111111] font-extrabold scale-105"
@@ -5164,7 +5299,7 @@ export default function AdminDashboardPage() {
             {/* Catálogo (Swatches / Book Icon) */}
             <button
               type="button"
-              onClick={() => setBottomTab("catalogo")}
+              onClick={() => navigateAdminView({ bottomTab: "catalogo" })}
               className={`flex flex-col items-center justify-center gap-1.5 py-1.5 px-3 smooth-press cursor-pointer ${
                 bottomTab === "catalogo"
                   ? "text-[#111111] font-extrabold scale-105"
@@ -5178,7 +5313,7 @@ export default function AdminDashboardPage() {
             {/* Agenda (Calendar Icon) */}
             <button
               type="button"
-              onClick={() => setBottomTab("agenda")}
+              onClick={() => navigateAdminView({ bottomTab: "agenda" })}
               className={`flex flex-col items-center justify-center gap-1.5 py-1.5 px-3 smooth-press cursor-pointer ${
                 bottomTab === "agenda"
                   ? "text-[#111111] font-extrabold scale-105"
@@ -5192,7 +5327,7 @@ export default function AdminDashboardPage() {
             {/* Configurações (Settings Gear Icon) */}
             <button
               type="button"
-              onClick={() => setBottomTab("configuracoes")}
+              onClick={() => navigateAdminView({ bottomTab: "configuracoes" })}
               className={`flex flex-col items-center justify-center gap-1.5 py-1.5 px-3 smooth-press cursor-pointer ${
                 bottomTab === "configuracoes"
                   ? "text-[#111111] font-extrabold scale-105"

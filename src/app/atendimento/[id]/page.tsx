@@ -137,7 +137,7 @@ function AtendimentoDetailFallback() {
 
 function AtendimentoDetailContent() {
   const router = useRouter();
-  const { startNavigation } = useNavigationLoader();
+  const { startNavigation, hasInAppHistory } = useNavigationLoader();
   const navigate = (href: string) => {
     startNavigation();
     router.push(href);
@@ -729,10 +729,11 @@ function AtendimentoDetailContent() {
               type="button"
               onClick={() => {
                 const hasSameOriginHistory =
-                  typeof window !== "undefined" &&
-                  window.history.length > 1 &&
-                  Boolean(document.referrer) &&
-                  document.referrer.startsWith(window.location.origin);
+                  hasInAppHistory ||
+                  (typeof window !== "undefined" &&
+                    window.history.length > 1 &&
+                    Boolean(document.referrer) &&
+                    document.referrer.startsWith(window.location.origin));
                 if (hasSameOriginHistory) {
                   startNavigation();
                   router.back();
