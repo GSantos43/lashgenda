@@ -18,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Search,
   Settings,
   SlidersHorizontal,
   Trash2,
@@ -57,6 +58,7 @@ import {
   type FinancePeriodFilter,
 } from "@/lib/finance-summary";
 import { buildAppointmentReminderMessage } from "@/lib/whatsapp-message";
+import { filterAppointmentsByClientName } from "@/lib/agenda-search";
 import {
   buildAdminNavUrl,
   parseAdminNavFromSearch,
@@ -66,6 +68,23 @@ import {
   type AdminNavState,
   type SuperAdminTab,
 } from "@/lib/admin-navigation";
+import {
+  WeeklySlotsOptimisticController,
+  type WeeklySlotOperation,
+} from "@/lib/weekly-slots-transaction";
+import {
+  blockToFormState,
+  createDefaultBlockForm,
+  findBlocksForDate,
+  getBlockedDatesList,
+  resolveBlockFormForDate,
+  type ScheduleBlockFormState,
+} from "@/lib/schedule-block";
+import {
+  clearAdminCache,
+  readAdminCache,
+  writeAdminCache,
+} from "@/lib/admin-cache";
 
 interface PasskeyItem {
   id: string;
@@ -364,6 +383,9 @@ export default function AdminDashboardPage() {
   );
   const [agendaMonthYear, setAgendaMonthYear] = useState<string>("");
   const [onlyScheduledDays, setOnlyScheduledDays] = useState<boolean>(false);
+  const [agendaSearchOpen, setAgendaSearchOpen] = useState<boolean>(false);
+  const [agendaSearchQuery, setAgendaSearchQuery] = useState<string>("");
+  const agendaSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Data states
   const [config, setConfig] = useState<AdminConfig | null>(null);
@@ -377,6 +399,12 @@ export default function AdminDashboardPage() {
   // Action loading & toast feedback
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<"default" | "error">("default");
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [weeklySlotsSaving, setWeeklySlotsSaving] = useState(false);
+  const [weeklySlotsError, setWeeklySlotsError] = useState<string | null>(null);
+  const weeklySlotsControllerRef =
+    useRef<WeeklySlotsOptimisticController | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Modals & selected item drawer
@@ -441,13 +469,17 @@ export default function AdminDashboardPage() {
   // New slot & block inputs
   const [newSlotTime, setNewSlotTime] = useState("11:00");
   const [selectedWeekday, setSelectedWeekday] = useState(1);
-  const [newBlock, setNewBlock] = useState({
-    date: "",
-    type: "dia",
-    startTime: "12:00",
-    endTime: "14:00",
-    reason: "Folga / Horário de Almoço",
-  });
+  const [newBlock, setNewBlock] = useState<ScheduleBlockFormState>(() =>
+    createDefaultBlockForm("")
+  );
+  const [selectedBlockId, setSelectedBlockId] = useState<number | null>(null);
+  const [editingBlockModal, setEditingBlockModal] =
+    useState<ScheduleBlockItem | null>(null);
+  const hasSyncedInitialBlockRef = useRef(false);
+  const newBlockDateRef = useRef("");
+  useEffect(() => {
+    newBlockDateRef.current = newBlock.date;
+  }, [newBlock.date]);
 
   // New blocked client input
   const [newBlockedPhone, setNewBlockedPhone] = useState("");
@@ -663,9 +695,117 @@ export default function AdminDashboardPage() {
     };
   }, [authenticated, enterKey, bottomTab]);
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, tone: "default" | "error" = "default") => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    setToastTone(tone);
     setToast(msg);
-    setTimeout(() => setToast(null), 3500);
+    toastTimerRef.current = setTimeout(
+      () => {
+        setToast(null);
+        toastTimerRef.current = null;
+      },
+      tone === "error" ? 5000 : 3500
+    );
+  };
+
+  const getWeeklySlotsController = () => {
+    if (!weeklySlotsControllerRef.current) {
+      weeklySlotsControllerRef.current = new WeeklySlotsOptimisticController({
+        maxRetries: 1,
+        retryDelayMs: 450,
+        persistBatch: async (operations) => {
+          const abortController = new AbortController();
+          const timeoutId = setTimeout(() => abortController.abort(), 15000);
+          try {
+            const res = await fetch("/api/admin", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "same-origin",
+              keepalive: true,
+              signal: abortController.signal,
+              body: JSON.stringify({
+                action: "mutate_weekly_slots",
+                operations,
+              }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              return {
+                ok: false,
+                status: res.status,
+                error:
+                  typeof data?.error === "string" && data.error
+                    ? data.error
+                    : "Erro ao salvar horários no servidor.",
+              };
+            }
+            if (!data?.weeklySlots || typeof data.weeklySlots !== "object") {
+              return {
+                ok: false,
+                status: 500,
+                error: "Resposta inválida do servidor ao salvar horários.",
+              };
+            }
+            return {
+              ok: true,
+              status: res.status,
+              weeklySlots: data.weeklySlots as Record<string, string[]>,
+              availableSlots: Array.isArray(data.availableSlots)
+                ? (data.availableSlots as string[])
+                : undefined,
+            };
+          } catch (err) {
+            const isAbort =
+              err instanceof DOMException && err.name === "AbortError";
+            return {
+              ok: false,
+              status: 0,
+              retryable: true,
+              error: isAbort
+                ? "Tempo esgotado ao salvar horários. Verifique sua conexão."
+                : "Sem conexão com o servidor ao salvar horários.",
+            };
+          } finally {
+            clearTimeout(timeoutId);
+          }
+        },
+        onChange: (snapshot) => {
+          setWeeklySlotsSaving(snapshot.isSaving);
+          setConfig((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  weeklySlots: snapshot.weeklySlots,
+                  availableSlots:
+                    snapshot.availableSlots.length > 0
+                      ? snapshot.availableSlots
+                      : prev.availableSlots,
+                }
+              : prev
+          );
+        },
+        onSuccess: (_ops, snapshot) => {
+          if (!snapshot.isSaving) {
+            setWeeklySlotsError(null);
+          }
+        },
+        onRollback: ({ error, status }) => {
+          const fallbackMessage =
+            status === 401
+              ? "Sessão expirada. Os horários foram restaurados — faça login novamente."
+              : `${error.replace(/\.$/, "")}. Os horários foram restaurados.`;
+          setWeeklySlotsError(fallbackMessage);
+          showToast(fallbackMessage, "error");
+          if (status === 401) {
+            clearAdminCache();
+            setAuthenticated(false);
+          }
+        },
+      });
+    }
+    return weeklySlotsControllerRef.current;
   };
 
   const readImageFileAsDataUrl = (file: File): Promise<string> => {
@@ -719,12 +859,23 @@ export default function AdminDashboardPage() {
   const loadAdminData = async (deferAuthSwitch = false) => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
+    const weeklySlotsLoadVersion = getWeeklySlotsController().getVersion();
     setAdminLoadError("");
     try {
       const res = await fetch("/api/admin", { cache: "no-store", signal: controller.signal });
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
+        clearAdminCache();
         setAuthenticated(false);
+        setConfig(null);
+        setLinks([]);
+        setServices([]);
+        setAppointments([]);
+        setBlocks([]);
+        setBlockedClients([]);
+        setWhatsappEvents([]);
+        weeklySlotsControllerRef.current = null;
+        hasSyncedInitialBlockRef.current = false;
         setHasPasskeysConfigured(Boolean(data?.hasPasskeys));
         setHasRecoveryEmailConfigured(Boolean(data?.hasRecoveryEmail));
         setMaskedRecoveryEmail(String(data?.maskedRecoveryEmail || ""));
@@ -737,8 +888,25 @@ export default function AdminDashboardPage() {
         if (!deferAuthSwitch) {
           setAuthenticated(true);
         }
-        setUserRole(data.role === "superadmin" ? "superadmin" : "admin");
-        setConfig(data.config);
+        const resolvedRole: "admin" | "superadmin" =
+          data.role === "superadmin" ? "superadmin" : "admin";
+        setUserRole(resolvedRole);
+        const syncedSlots = getWeeklySlotsController().syncFromServer(
+          data.config.weeklySlots || {},
+          Array.isArray(data.config.availableSlots)
+            ? data.config.availableSlots
+            : [],
+          weeklySlotsLoadVersion
+        );
+        const nextConfig: AdminConfig = {
+          ...data.config,
+          weeklySlots: syncedSlots.weeklySlots,
+          availableSlots:
+            syncedSlots.availableSlots.length > 0
+              ? syncedSlots.availableSlots
+              : data.config.availableSlots,
+        };
+        setConfig(nextConfig);
         setHasPasskeysConfigured(
           (Array.isArray(data.config?.adminPasskeys) &&
             data.config.adminPasskeys.length > 0) ||
@@ -751,12 +919,39 @@ export default function AdminDashboardPage() {
               (data.config?.smtpUser && data.config?.smtpPass)
           )
         );
-        setLinks(data.links || []);
-        setServices(data.services || []);
-        setAppointments(data.appointments || []);
-        setBlocks(data.blocks || []);
+        const loadedLinks: LinkItem[] = data.links || [];
+        const loadedServices: ServiceItem[] = data.services || [];
+        const loadedAppointments: AppointmentItem[] = data.appointments || [];
+        const loadedBlocks: ScheduleBlockItem[] = data.blocks || [];
+        const loadedWhatsappEvents: WhatsappEventItem[] =
+          data.whatsappEvents || [];
+        setLinks(loadedLinks);
+        setServices(loadedServices);
+        setAppointments(loadedAppointments);
+        setBlocks(loadedBlocks);
+        if (!hasSyncedInitialBlockRef.current) {
+          hasSyncedInitialBlockRef.current = true;
+          const initialBlockDate = newBlockDateRef.current || getTodayStr();
+          const resolved = resolveBlockFormForDate(
+            loadedBlocks,
+            initialBlockDate
+          );
+          if (resolved.block) {
+            setNewBlock(resolved.form);
+            setSelectedBlockId(resolved.block.id);
+          }
+        }
         setBlockedClients(data.blockedClients || []);
-        setWhatsappEvents(data.whatsappEvents || []);
+        setWhatsappEvents(loadedWhatsappEvents);
+
+        writeAdminCache({
+          role: resolvedRole,
+          config: nextConfig,
+          appointments: loadedAppointments,
+          blocks: loadedBlocks,
+          whatsappEvents: loadedWhatsappEvents,
+          services: loadedServices,
+        });
       }
       return true;
     } catch (err) {
@@ -780,6 +975,10 @@ export default function AdminDashboardPage() {
     setSuperViewStudioMode(initialNav.superViewStudioMode);
     setAgendaDate(initialNav.agendaDate || today);
     setAgendaMonthYear((initialNav.agendaDate || today).slice(0, 7));
+    if (initialNav.agendaSearch) {
+      setAgendaSearchQuery(initialNav.agendaSearch);
+      setAgendaSearchOpen(true);
+    }
     setFinanceMonthYear(today.slice(0, 7));
     setFinanceWeekDate(today);
     setManualAppt((prev) => ({ ...prev, date: initialNav.agendaDate || today }));
@@ -796,6 +995,40 @@ export default function AdminDashboardPage() {
     } catch {
       // ignore localStorage read errors
     }
+
+    const cachedAdmin = readAdminCache();
+    if (cachedAdmin) {
+      setUserRole(cachedAdmin.role);
+      getWeeklySlotsController().syncFromServer(
+        cachedAdmin.config.weeklySlots,
+        cachedAdmin.config.availableSlots,
+        0
+      );
+      setConfig({
+        ...cachedAdmin.config,
+        badges: [],
+        themeMode: "light",
+        coverUrl: "",
+        portfolio: [],
+        whatsappMessageTemplate: "",
+        adminUsername: "",
+      });
+      setAppointments(cachedAdmin.appointments);
+      setBlocks(cachedAdmin.blocks);
+      setWhatsappEvents(cachedAdmin.whatsappEvents);
+      setServices(cachedAdmin.services);
+      const cachedBlockResolved = resolveBlockFormForDate(
+        cachedAdmin.blocks,
+        today
+      );
+      if (cachedBlockResolved.block) {
+        setNewBlock(cachedBlockResolved.form);
+        setSelectedBlockId(cachedBlockResolved.block.id);
+      }
+      setAuthenticated(true);
+      setCheckingAuth(false);
+    }
+
     loadAdminData();
   }, []);
 
@@ -809,6 +1042,8 @@ export default function AdminDashboardPage() {
       setSuperTab(parsed.superTab);
       setSuperViewStudioMode(parsed.superViewStudioMode);
       setAgendaDate(parsed.agendaDate || getTodayStr());
+      setAgendaSearchQuery(parsed.agendaSearch || "");
+      setAgendaSearchOpen(Boolean(parsed.agendaSearch));
       setShowNotificationsModal(false);
       setSelectedAppointment(null);
       setConfirmCancelAppointment(null);
@@ -836,6 +1071,8 @@ export default function AdminDashboardPage() {
       patch.superViewStudioMode ?? superViewStudioMode;
     const nextAgendaDate =
       patch.agendaDate !== undefined ? patch.agendaDate : agendaDate;
+    const nextAgendaSearch =
+      patch.agendaSearch !== undefined ? patch.agendaSearch : agendaSearchQuery;
 
     setBottomTab(nextBottomTab);
     setAgendaSubTab(nextAgendaSubTab);
@@ -844,6 +1081,9 @@ export default function AdminDashboardPage() {
     setSuperViewStudioMode(nextSuperViewStudioMode);
     if (patch.agendaDate !== undefined) {
       setAgendaDate(patch.agendaDate);
+    }
+    if (patch.agendaSearch !== undefined) {
+      setAgendaSearchQuery(patch.agendaSearch);
     }
 
     if (typeof window === "undefined") return;
@@ -861,6 +1101,12 @@ export default function AdminDashboardPage() {
           nextAgendaDate !== todayStr
             ? nextAgendaDate
             : undefined,
+        agendaSearch:
+          nextBottomTab === "agenda" &&
+          nextAgendaSubTab === "agenda" &&
+          nextAgendaSearch.trim()
+            ? nextAgendaSearch.trim()
+            : undefined,
       },
       effectiveRole
     );
@@ -868,13 +1114,13 @@ export default function AdminDashboardPage() {
     const currentUrl = `${window.location.pathname}${window.location.search}`;
     if (options?.replace) {
       if (nextUrl !== currentUrl) {
-        window.history.replaceState(window.history.state, "", nextUrl);
+        window.history.replaceState(null, "", nextUrl);
       }
       return;
     }
 
     if (nextUrl !== currentUrl) {
-      window.history.pushState(window.history.state, "", nextUrl);
+      window.history.pushState(null, "", nextUrl);
     }
   };
 
@@ -1482,6 +1728,18 @@ export default function AdminDashboardPage() {
       },
       { replace: true }
     );
+    clearAdminCache();
+    weeklySlotsControllerRef.current = null;
+    hasSyncedInitialBlockRef.current = false;
+    setWeeklySlotsSaving(false);
+    setWeeklySlotsError(null);
+    setConfig(null);
+    setLinks([]);
+    setServices([]);
+    setAppointments([]);
+    setBlocks([]);
+    setBlockedClients([]);
+    setWhatsappEvents([]);
     setPassword("");
     setAuthenticated(false);
     setBusyAction(null);
@@ -1490,7 +1748,7 @@ export default function AdminDashboardPage() {
   const runAdminAction = async (
     actionKey: string,
     payload: Record<string, unknown>,
-    onSuccess?: () => void
+    onSuccess?: (data: Record<string, unknown>) => void
   ) => {
     try {
       setBusyAction(actionKey);
@@ -1506,12 +1764,55 @@ export default function AdminDashboardPage() {
       }
       await loadAdminData();
       if (data.message) showToast(data.message);
-      if (onSuccess) onSuccess();
+      if (onSuccess) onSuccess(data);
     } catch (err) {
       console.error(err);
       alert("Erro de comunicação com o servidor.");
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const handleSelectBlockDate = (date: string) => {
+    const resolved = resolveBlockFormForDate(blocks, date);
+    setNewBlock(resolved.form);
+    setSelectedBlockId(resolved.block ? resolved.block.id : null);
+  };
+
+  const handleSelectExistingBlockInForm = (block: ScheduleBlockItem) => {
+    setNewBlock(blockToFormState(block));
+    setSelectedBlockId(block.id);
+  };
+
+  const handleStartNewIntervalBlockForDate = (date: string) => {
+    setSelectedBlockId(null);
+    setNewBlock({
+      ...createDefaultBlockForm(date),
+      type: "horario",
+    });
+  };
+
+  const openBlockEditModal = (block: ScheduleBlockItem) => {
+    setEditingBlockModal({
+      ...block,
+      type: block.type === "horario" ? "horario" : "dia",
+      startTime: block.startTime || "12:00",
+      endTime: block.endTime || "14:00",
+    });
+  };
+
+  const handleAfterBlockDeleted = (deletedId: number, deletedDate: string) => {
+    const remainingBlocks = blocks.filter((b) => b.id !== deletedId);
+    if (selectedBlockId === deletedId || newBlock.date === deletedDate) {
+      const resolved = resolveBlockFormForDate(
+        remainingBlocks,
+        newBlock.date || deletedDate
+      );
+      setNewBlock(resolved.form);
+      setSelectedBlockId(resolved.block ? resolved.block.id : null);
+    }
+    if (editingBlockModal?.id === deletedId) {
+      setEditingBlockModal(null);
     }
   };
 
@@ -1523,20 +1824,39 @@ export default function AdminDashboardPage() {
       : config.availableSlots;
   };
 
-  const saveWeekdaySlots = (weekday: number, slots: string[]) => {
+  const mutateWeekdaySlots = (operation: WeeklySlotOperation) => {
     if (!config) return;
-    const weeklySlots = Object.fromEntries(
-      Array.from({ length: 7 }, (_, day) => [
-        String(day),
-        day === weekday ? slots : getWeekdaySlots(day),
-      ])
-    ) as Record<string, string[]>;
+    setWeeklySlotsError(null);
+    getWeeklySlotsController().enqueue(operation);
+  };
 
-    setConfig({ ...config, weeklySlots });
-    runAdminAction("update-weekly-slots", {
-      action: "update_config",
-      weeklySlots,
-    });
+  const handleRemoveWeekdaySlot = (weekday: number, slot: string) => {
+    mutateWeekdaySlots({ type: "remove_slot", weekday, slot });
+  };
+
+  const handleAddWeekdaySlot = (weekday: number, slot: string) => {
+    const normalized = normalizeAppointmentTime(slot);
+    if (!normalized) {
+      showToast("Informe um horário válido.", "error");
+      return;
+    }
+    const currentSlots =
+      getWeeklySlotsController().getOptimisticWeekdaySlots(weekday);
+    if (currentSlots.includes(normalized)) {
+      showToast(`O horário ${normalized} já está cadastrado neste dia.`);
+      return;
+    }
+    mutateWeekdaySlots({ type: "add_slot", weekday, slot: normalized });
+  };
+
+  const handleToggleWeekdayOpen = (weekday: number) => {
+    const currentSlots =
+      getWeeklySlotsController().getOptimisticWeekdaySlots(weekday);
+    mutateWeekdaySlots(
+      currentSlots.length > 0
+        ? { type: "close_day", weekday }
+        : { type: "open_day", weekday }
+    );
   };
 
   const formatBRL = (v: number) =>
@@ -1595,11 +1915,20 @@ export default function AdminDashboardPage() {
 
   const handleOpenNotificationItem = (ev: WhatsappEventItem) => {
     if (!ev.read) {
-      setWhatsappEvents((prev) =>
-        prev.map((item) =>
-          item.id === ev.id ? { ...item, read: true } : item
-        )
+      const nextEvents = whatsappEvents.map((item) =>
+        item.id === ev.id ? { ...item, read: true } : item
       );
+      setWhatsappEvents(nextEvents);
+      if (config) {
+        writeAdminCache({
+          role: userRole,
+          config,
+          appointments,
+          blocks,
+          whatsappEvents: nextEvents,
+          services,
+        });
+      }
       fetch("/api/admin", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2134,6 +2463,13 @@ export default function AdminDashboardPage() {
     .filter((a) => a.date === agendaDate && a.status !== "cancelado")
     .sort((a, b) => a.time.localeCompare(b.time));
 
+  const blockedDates = getBlockedDatesList(blocks);
+  const dailyBlocks = findBlocksForDate(blocks, agendaDate);
+  const blocksForFormDate = findBlocksForDate(blocks, newBlock.date);
+  const hasFullDayBlockOnFormDate = blocksForFormDate.some(
+    (b) => b.type === "dia"
+  );
+
   const completedToday = dailyAppointments.filter(
     (a) => a.status === "concluido"
   );
@@ -2211,8 +2547,19 @@ export default function AdminDashboardPage() {
     return (
       <div className="min-h-dvh bg-[#FAF8F5] text-[#111111] font-sans">
         {toast && (
-          <div className="fixed bottom-24 left-1/2 z-50 bg-[#0F1115] text-white font-bold text-xs px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2 whitespace-nowrap w-max max-w-[92vw] animate-toast">
-            <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
+          <div
+            role={toastTone === "error" ? "alert" : "status"}
+            className={`fixed bottom-24 left-1/2 z-50 text-white font-bold text-xs px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2 max-w-[92vw] animate-toast ${
+              toastTone === "error"
+                ? "bg-[#7F1D1D] border border-red-400/30 whitespace-normal"
+                : "bg-[#0F1115] whitespace-nowrap w-max"
+            }`}
+          >
+            {toastTone === "error" ? (
+              <AlertTriangle className="w-4 h-4 text-red-200 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
+            )}
             <span>{toast}</span>
           </div>
         )}
@@ -3155,8 +3502,19 @@ export default function AdminDashboardPage() {
     <div className="min-h-dvh bg-[#FAF8F5] text-[#111111] font-sans">
       {/* Toast Notification */}
       {toast && (
-        <div className="fixed bottom-24 left-1/2 z-50 bg-[#0F1115] text-white font-bold text-xs px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2 whitespace-nowrap w-max max-w-[92vw] animate-toast">
-          <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
+        <div
+          role={toastTone === "error" ? "alert" : "status"}
+          className={`fixed bottom-24 left-1/2 z-50 text-white font-bold text-xs px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2 max-w-[92vw] animate-toast ${
+            toastTone === "error"
+              ? "bg-[#7F1D1D] border border-red-400/30 whitespace-normal"
+              : "bg-[#0F1115] whitespace-nowrap w-max"
+          }`}
+        >
+          {toastTone === "error" ? (
+            <AlertTriangle className="w-4 h-4 text-red-200 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
+          )}
           <span>{toast}</span>
         </div>
       )}
@@ -3421,9 +3779,50 @@ export default function AdminDashboardPage() {
                   title="Data da Agenda"
                   value={agendaDate}
                   label={formatDatePillLabel(agendaDate, todayStr)}
-                  onChange={(d) => setAgendaDate(d)}
+                  blockedDates={blockedDates}
+                  onChange={(d) =>
+                    navigateAdminView(
+                      { bottomTab: "inicio", agendaDate: d },
+                      { replace: true }
+                    )
+                  }
                 />
               </div>
+
+              {!isRefreshingPull && dailyBlocks.length > 0 && (
+                <div className="space-y-2 animate-card">
+                  {dailyBlocks.map((blk) => (
+                    <div
+                      key={blk.id}
+                      className="p-3.5 rounded-[20px] bg-red-50/90 border border-red-200/80 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-red-100 text-red-700 flex items-center justify-center shrink-0">
+                          <Lock className="w-4 h-4 stroke-[2.2]" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[12px] font-extrabold text-red-800 leading-tight">
+                            {blk.type === "dia"
+                              ? "Dia inteiro bloqueado"
+                              : `Horário bloqueado • ${blk.startTime} às ${blk.endTime}`}
+                          </p>
+                          <p className="text-[11px] font-medium text-red-700/85 truncate mt-0.5">
+                            {blk.reason || "Agenda fechada / Folga"}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openBlockEditModal(blk)}
+                        className="px-3 py-2 rounded-xl bg-white hover:bg-red-100/70 border border-red-200 text-red-700 text-[11px] font-extrabold flex items-center gap-1.5 shrink-0 smooth-press cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Editar</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {isRefreshingPull ? (
                 <div className="space-y-2.5 flex-1 animate-pulse">
@@ -3742,27 +4141,69 @@ export default function AdminDashboardPage() {
               </h2>
 
               {agendaSubTab === "agenda" && (
-                <button
-                  type="button"
-                  onClick={toggleOnlyScheduledDays}
-                  aria-label={
-                    onlyScheduledDays
-                      ? "Exibir todos os dias do mês"
-                      : "Exibir somente dias com procedimento marcado"
-                  }
-                  title={
-                    onlyScheduledDays
-                      ? "Exibindo apenas dias com procedimento (toque para exibir todo o mês)"
-                      : "Exibindo todo o mês (toque para exibir apenas dias com procedimento)"
-                  }
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center border transition-all duration-300 smooth-press cursor-pointer shrink-0 ${
-                    onlyScheduledDays
-                      ? "bg-[#141519] text-white border-[#141519] shadow-sm"
-                      : "bg-[#F4F1EC] hover:bg-[#EAE5DD] text-[#111111] border-[#E5E0D8]"
-                  }`}
-                >
-                  <Calendar className="w-[18px] h-[18px] stroke-[2.2]" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !agendaSearchOpen;
+                      setAgendaSearchOpen(next);
+                      if (next) {
+                        requestAnimationFrame(() => {
+                          agendaSearchInputRef.current?.focus();
+                        });
+                      } else {
+                        navigateAdminView(
+                          {
+                            bottomTab: "agenda",
+                            agendaSubTab: "agenda",
+                            agendaSearch: "",
+                          },
+                          { replace: true }
+                        );
+                      }
+                    }}
+                    aria-label={
+                      agendaSearchOpen
+                        ? "Fechar busca por cliente"
+                        : "Buscar atendimentos por nome da cliente"
+                    }
+                    aria-expanded={agendaSearchOpen}
+                    title={
+                      agendaSearchOpen
+                        ? "Fechar busca por cliente"
+                        : "Buscar atendimentos por nome da cliente"
+                    }
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center border transition-all duration-300 smooth-press cursor-pointer shrink-0 ${
+                      agendaSearchOpen || agendaSearchQuery.trim()
+                        ? "bg-[#141519] text-white border-[#141519] shadow-sm"
+                        : "bg-[#F4F1EC] hover:bg-[#EAE5DD] text-[#111111] border-[#E5E0D8]"
+                    }`}
+                  >
+                    <Search className="w-[18px] h-[18px] stroke-[2.2]" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={toggleOnlyScheduledDays}
+                    aria-label={
+                      onlyScheduledDays
+                        ? "Exibir todos os dias do mês"
+                        : "Exibir somente dias com procedimento marcado"
+                    }
+                    title={
+                      onlyScheduledDays
+                        ? "Exibindo apenas dias com procedimento (toque para exibir todo o mês)"
+                        : "Exibindo todo o mês (toque para exibir apenas dias com procedimento)"
+                    }
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center border transition-all duration-300 smooth-press cursor-pointer shrink-0 ${
+                      onlyScheduledDays
+                        ? "bg-[#141519] text-white border-[#141519] shadow-sm"
+                        : "bg-[#F4F1EC] hover:bg-[#EAE5DD] text-[#111111] border-[#E5E0D8]"
+                    }`}
+                  >
+                    <Calendar className="w-[18px] h-[18px] stroke-[2.2]" />
+                  </button>
+                </div>
               )}
             </div>
 
@@ -3825,11 +4266,26 @@ export default function AdminDashboardPage() {
                   }
                 }
 
-                // Check full-day blocks per date
-                const blockedDateMap: Record<string, string> = {};
+                // Check full-day and partial blocks per date
+                const blockedDateMap: Record<
+                  string,
+                  { type: "dia" | "horario"; reason: string }
+                > = {};
                 for (const blk of blocks) {
-                  if (blk.type === "dia" && blk.date.startsWith(currentYM)) {
-                    blockedDateMap[blk.date] = blk.reason || "Folga";
+                  if (!blk.date.startsWith(currentYM)) continue;
+                  const existing = blockedDateMap[blk.date];
+                  if (blk.type === "dia") {
+                    blockedDateMap[blk.date] = {
+                      type: "dia",
+                      reason: blk.reason || "Folga",
+                    };
+                  } else if (!existing) {
+                    blockedDateMap[blk.date] = {
+                      type: "horario",
+                      reason: `${blk.startTime} às ${blk.endTime}${
+                        blk.reason ? ` • ${blk.reason}` : ""
+                      }`,
+                    };
                   }
                 }
 
@@ -3845,6 +4301,7 @@ export default function AdminDashboardPage() {
                       monthIndex,
                       dayNumber
                     ).getDay();
+                    const blockInfo = blockedDateMap[fullDate];
                     return {
                       dayNumber,
                       dayStr,
@@ -3853,7 +4310,8 @@ export default function AdminDashboardPage() {
                       count: countByDate[fullDate] || 0,
                       isToday: fullDate === todayStr,
                       isSelected: fullDate === agendaDate,
-                      blockReason: blockedDateMap[fullDate] || "",
+                      blockType: blockInfo?.type || "",
+                      blockReason: blockInfo?.reason || "",
                     };
                   }
                 );
@@ -3862,12 +4320,217 @@ export default function AdminDashboardPage() {
                   ? daysList.filter((d) => d.count > 0)
                   : daysList;
 
+                const trimmedAgendaQuery = agendaSearchQuery.trim();
+                const isSearchingClients = trimmedAgendaQuery.length > 0;
+                const searchedAppointments = isSearchingClients
+                  ? filterAppointmentsByClientName(
+                      appointments,
+                      trimmedAgendaQuery,
+                      todayStr
+                    )
+                  : [];
+
                 return (
                   <div
                     key="sub-agenda-mes"
                     className="space-y-4 animate-card"
                     style={{ animationDelay: "70ms" }}
                   >
+                    {/* Animated Client Search Input */}
+                    <div
+                      className={`grid transition-[grid-template-rows,opacity,transform,margin] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[grid-template-rows,opacity,transform] ${
+                        agendaSearchOpen
+                          ? "grid-rows-[1fr] opacity-100 translate-y-0"
+                          : "grid-rows-[0fr] opacity-0 -translate-y-2 pointer-events-none !mt-0"
+                      }`}
+                    >
+                      <div className="overflow-hidden">
+                        <div className="pb-1">
+                          <div className="relative flex items-center rounded-[18px] bg-white border border-[#E5E0D8] focus-within:border-[#141519] shadow-[0_2px_12px_rgba(0,0,0,0.03)] transition-colors">
+                            <Search className="w-4 h-4 text-[#78716C] absolute left-3.5 pointer-events-none" />
+                            <input
+                              ref={agendaSearchInputRef}
+                              type="text"
+                              value={agendaSearchQuery}
+                              onChange={(e) =>
+                                navigateAdminView(
+                                  {
+                                    bottomTab: "agenda",
+                                    agendaSubTab: "agenda",
+                                    agendaSearch: e.target.value,
+                                  },
+                                  { replace: true }
+                                )
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") {
+                                  if (agendaSearchQuery) {
+                                    navigateAdminView(
+                                      {
+                                        bottomTab: "agenda",
+                                        agendaSubTab: "agenda",
+                                        agendaSearch: "",
+                                      },
+                                      { replace: true }
+                                    );
+                                  } else {
+                                    setAgendaSearchOpen(false);
+                                  }
+                                }
+                              }}
+                              tabIndex={agendaSearchOpen ? 0 : -1}
+                              aria-label="Buscar atendimentos por nome da cliente"
+                              placeholder="Buscar atendimento por nome da cliente..."
+                              className="w-full pl-10 pr-10 py-3 bg-transparent text-xs font-semibold text-[#111111] placeholder:text-[#A8A29E] focus:outline-none"
+                            />
+                            {(agendaSearchQuery || agendaSearchOpen) && (
+                              <button
+                                type="button"
+                                tabIndex={agendaSearchOpen ? 0 : -1}
+                                onClick={() => {
+                                  if (agendaSearchQuery) {
+                                    navigateAdminView(
+                                      {
+                                        bottomTab: "agenda",
+                                        agendaSubTab: "agenda",
+                                        agendaSearch: "",
+                                      },
+                                      { replace: true }
+                                    );
+                                    agendaSearchInputRef.current?.focus();
+                                  } else {
+                                    setAgendaSearchOpen(false);
+                                  }
+                                }}
+                                aria-label={
+                                  agendaSearchQuery
+                                    ? "Limpar busca"
+                                    : "Fechar busca"
+                                }
+                                className="w-7 h-7 rounded-full hover:bg-[#F4F1EC] text-[#78716C] hover:text-[#111111] flex items-center justify-center absolute right-2 smooth-press cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5 stroke-[2.2]" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {isSearchingClients ? (
+                      <div className="space-y-3 animate-expand">
+                        <div className="flex items-center justify-between px-1">
+                          <span className="text-xs font-bold text-[#78716C]">
+                            {searchedAppointments.length}{" "}
+                            {searchedAppointments.length === 1
+                              ? "atendimento encontrado"
+                              : "atendimentos encontrados"}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigateAdminView(
+                                {
+                                  bottomTab: "agenda",
+                                  agendaSubTab: "agenda",
+                                  agendaSearch: "",
+                                },
+                                { replace: true }
+                              );
+                              agendaSearchInputRef.current?.focus();
+                            }}
+                            className="text-xs font-bold text-[#111111] underline cursor-pointer"
+                          >
+                            Limpar
+                          </button>
+                        </div>
+
+                        {searchedAppointments.length === 0 ? (
+                          <div className="p-8 rounded-[22px] bg-white border border-[#EFECE6] text-center space-y-2 shadow-2xs">
+                            <p className="text-sm font-bold text-[#111111]">
+                              Nenhum atendimento encontrado
+                            </p>
+                            <p className="text-xs text-[#78716C]">
+                              Não há atendimentos cadastrados para &ldquo;
+                              {trimmedAgendaQuery}&rdquo;.
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {searchedAppointments.map((appt) => {
+                              const { day, monthIndex: apptMonthIdx } =
+                                parseDateParts(appt.date);
+                              const dayStr = String(day).padStart(2, "0");
+                              const isCanceled = appt.status === "cancelado";
+                              const isCompleted = appt.status === "concluido";
+                              return (
+                                <button
+                                  key={appt.id}
+                                  type="button"
+                                  onClick={() =>
+                                    navigate(`/atendimento/${appt.id}`)
+                                  }
+                                  className="w-full p-3.5 rounded-[20px] bg-white border border-[#EFECE6] hover:border-[#D6CFC5] shadow-[0_2px_10px_rgba(0,0,0,0.025)] flex items-center justify-between gap-3 text-left smooth-card smooth-press cursor-pointer"
+                                >
+                                  <div className="flex items-center gap-3.5 min-w-0">
+                                    <div
+                                      className={`w-11 h-11 rounded-2xl flex flex-col items-center justify-center shrink-0 ${
+                                        isCanceled
+                                          ? "bg-red-50 text-red-600"
+                                          : isCompleted
+                                          ? "bg-[#10B981]/15 text-[#059669]"
+                                          : "bg-[#EADCE0] text-[#111111]"
+                                      }`}
+                                    >
+                                      <span className="text-[15px] font-extrabold leading-none">
+                                        {dayStr}
+                                      </span>
+                                      <span className="text-[9px] font-bold uppercase mt-0.5 opacity-80">
+                                        {MONTHS_SHORT_PT[apptMonthIdx]}
+                                      </span>
+                                    </div>
+
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-2">
+                                        <span className="text-[14px] font-extrabold text-[#111111] truncate">
+                                          {appt.clientName}
+                                        </span>
+                                        <span
+                                          className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase shrink-0 ${
+                                            isCanceled
+                                              ? "bg-red-100 text-red-700"
+                                              : isCompleted
+                                              ? "bg-emerald-100 text-emerald-800"
+                                              : "bg-[#EADCE0] text-[#574147]"
+                                          }`}
+                                        >
+                                          {isCanceled
+                                            ? "Cancelado"
+                                            : isCompleted
+                                            ? "Concluído"
+                                            : "Agendado"}
+                                        </span>
+                                      </div>
+                                      <p className="text-[12px] font-medium text-[#78716C] truncate mt-0.5">
+                                        {appt.time} • {appt.serviceName}
+                                      </p>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <span className="text-xs font-extrabold text-[#111111]">
+                                      {formatBRLCompact(appt.price)}
+                                    </span>
+                                    <ChevronRight className="w-4 h-4 text-[#A8A29E]" />
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <>
                     {/* Month Selector Header */}
                     <div className="p-3.5 rounded-[22px] bg-white shadow-[0_2px_12px_rgba(0,0,0,0.02)] flex items-center justify-between">
                       <button
@@ -3968,8 +4631,16 @@ export default function AdminDashboardPage() {
                                     </span>
                                   )}
                                   {d.blockReason && (
-                                    <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] font-bold truncate max-w-[120px]">
-                                      Bloqueado
+                                    <span
+                                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold truncate max-w-[130px] ${
+                                        d.blockType === "horario"
+                                          ? "bg-amber-100 text-amber-800"
+                                          : "bg-red-100 text-red-700"
+                                      }`}
+                                    >
+                                      {d.blockType === "horario"
+                                        ? "Bloqueio parcial"
+                                        : "Bloqueado"}
                                     </span>
                                   )}
                                 </div>
@@ -4005,6 +4676,8 @@ export default function AdminDashboardPage() {
                       })}
                       </div>
                     )}
+                      </>
+                    )}
                   </div>
                 );
               })()
@@ -4015,9 +4688,37 @@ export default function AdminDashboardPage() {
                   className="p-5 rounded-[24px] bg-white shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4 animate-card smooth-card"
                   style={{ animationDelay: "50ms" }}
                 >
-                  <h3 className="text-sm font-extrabold text-[#111111] uppercase tracking-wider">
-                    Horários por Dia da Semana
-                  </h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-extrabold text-[#111111] uppercase tracking-wider">
+                      Horários por Dia da Semana
+                    </h3>
+                    {weeklySlotsSaving && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FAF8F5] border border-[#E5E0D8] px-2.5 py-1 text-[10px] font-bold text-[#78716C]">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        Salvando...
+                      </span>
+                    )}
+                  </div>
+
+                  {weeklySlotsError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-[11px] font-semibold text-red-800 flex items-start justify-between gap-2.5"
+                    >
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                        <span>{weeklySlotsError}</span>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label="Fechar aviso de erro"
+                        onClick={() => setWeeklySlotsError(null)}
+                        className="text-red-500 hover:text-red-700 cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
 
                   <p className="text-[11px] leading-relaxed text-[#78716C]">
                     Defina os horários de atendimento para cada dia. Deixe um dia sem horários para fechar a agenda nele.
@@ -4062,15 +4763,8 @@ export default function AdminDashboardPage() {
                     </div>
                     <button
                       type="button"
-                      disabled={busyAction === "update-weekly-slots"}
-                      onClick={() => {
-                        const slots = getWeekdaySlots(selectedWeekday);
-                        saveWeekdaySlots(
-                          selectedWeekday,
-                          slots.length > 0 ? [] : config.availableSlots
-                        );
-                      }}
-                      className="px-3 py-2 rounded-lg bg-white border border-[#E5E0D8] text-[11px] font-extrabold text-[#111111] hover:bg-[#F4F1EC] cursor-pointer disabled:opacity-60"
+                      onClick={() => handleToggleWeekdayOpen(selectedWeekday)}
+                      className="px-3 py-2 rounded-lg bg-white border border-[#E5E0D8] text-[11px] font-extrabold text-[#111111] hover:bg-[#F4F1EC] cursor-pointer"
                     >
                       {getWeekdaySlots(selectedWeekday).length === 0
                         ? "Abrir dia"
@@ -4088,13 +4782,10 @@ export default function AdminDashboardPage() {
                         <button
                           type="button"
                           aria-label={`Remover horário ${slot}`}
-                          onClick={() => {
-                            const updated = getWeekdaySlots(selectedWeekday).filter(
-                              (s) => s !== slot
-                            );
-                            saveWeekdaySlots(selectedWeekday, updated);
-                          }}
-                          className="text-[#78716C] hover:text-red-600 font-bold cursor-pointer"
+                          onClick={() =>
+                            handleRemoveWeekdaySlot(selectedWeekday, slot)
+                          }
+                          className="text-[#78716C] hover:text-red-600 font-bold cursor-pointer p-1 -m-1"
                         >
                           ✕
                         </button>
@@ -4111,14 +4802,9 @@ export default function AdminDashboardPage() {
                     />
                     <button
                       type="button"
-                      disabled={busyAction === "add-slot"}
-                      onClick={() => {
-                        if (!newSlotTime) return;
-                        const updated = Array.from(
-                          new Set([...getWeekdaySlots(selectedWeekday), newSlotTime])
-                        ).sort();
-                        saveWeekdaySlots(selectedWeekday, updated);
-                      }}
+                      onClick={() =>
+                        handleAddWeekdaySlot(selectedWeekday, newSlotTime)
+                      }
                       className="px-4 py-2.5 rounded-xl bg-[#141519] hover:bg-zinc-800 text-white font-bold text-xs smooth-press cursor-pointer"
                     >
                       + Adicionar
@@ -4167,9 +4853,18 @@ export default function AdminDashboardPage() {
                   className="p-5 rounded-[24px] bg-white shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4 animate-card smooth-card"
                   style={{ animationDelay: "100ms" }}
                 >
-                  <h3 className="text-sm font-extrabold text-[#111111] uppercase tracking-wider">
-                    Bloquear Data ou Período
-                  </h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-extrabold text-[#111111] uppercase tracking-wider">
+                      {selectedBlockId !== null
+                        ? "Editar Bloqueio de Agenda"
+                        : "Bloquear Data ou Período"}
+                    </h3>
+                    {selectedBlockId !== null && (
+                      <span className="px-2.5 py-1 rounded-full bg-red-100 text-red-700 text-[10px] font-extrabold uppercase">
+                        Dia já bloqueado
+                      </span>
+                    )}
+                  </div>
 
                   <div className="space-y-3">
                     <div className="grid grid-cols-2 gap-2.5">
@@ -4181,9 +4876,8 @@ export default function AdminDashboardPage() {
                           variant="input"
                           title="Data do Bloqueio"
                           value={newBlock.date}
-                          onChange={(d) =>
-                            setNewBlock({ ...newBlock, date: d })
-                          }
+                          blockedDates={blockedDates}
+                          onChange={(d) => handleSelectBlockDate(d)}
                         />
                       </div>
                       <div>
@@ -4193,7 +4887,13 @@ export default function AdminDashboardPage() {
                         <select
                           value={newBlock.type}
                           onChange={(e) =>
-                            setNewBlock({ ...newBlock, type: e.target.value })
+                            setNewBlock({
+                              ...newBlock,
+                              type:
+                                e.target.value === "horario"
+                                  ? "horario"
+                                  : "dia",
+                            })
                           }
                           className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-2.5 text-xs font-medium"
                         >
@@ -4202,6 +4902,77 @@ export default function AdminDashboardPage() {
                         </select>
                       </div>
                     </div>
+
+                    {blocksForFormDate.length > 0 && (
+                      <div className="p-3 rounded-2xl bg-red-50/75 border border-red-200/70 space-y-2 animate-expand">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[11px] font-bold text-red-800">
+                            {selectedBlockId !== null
+                              ? blocksForFormDate.length === 1
+                                ? "Esta data já está bloqueada. Altere os dados abaixo para editar o bloqueio."
+                                : `Esta data possui ${blocksForFormDate.length} bloqueios. Selecione qual deseja editar:`
+                              : "Adicionando novo intervalo neste dia."}
+                          </p>
+                          {selectedBlockId === null && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleSelectExistingBlockInForm(
+                                  blocksForFormDate[0]
+                                )
+                              }
+                              className="text-[11px] font-extrabold text-red-700 hover:underline shrink-0 cursor-pointer"
+                            >
+                              Editar existente
+                            </button>
+                          )}
+                        </div>
+
+                        {(blocksForFormDate.length > 1 ||
+                          !hasFullDayBlockOnFormDate) && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {blocksForFormDate.map((blk) => {
+                              const isActive = selectedBlockId === blk.id;
+                              return (
+                                <button
+                                  key={blk.id}
+                                  type="button"
+                                  onClick={() =>
+                                    handleSelectExistingBlockInForm(blk)
+                                  }
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition smooth-press cursor-pointer ${
+                                    isActive
+                                      ? "bg-[#141519] text-white"
+                                      : "bg-white border border-red-200 text-red-800 hover:bg-red-100/60"
+                                  }`}
+                                >
+                                  {blk.type === "dia"
+                                    ? "Dia inteiro"
+                                    : `${blk.startTime}–${blk.endTime}`}
+                                </button>
+                              );
+                            })}
+                            {!hasFullDayBlockOnFormDate && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleStartNewIntervalBlockForDate(
+                                    newBlock.date
+                                  )
+                                }
+                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition smooth-press cursor-pointer ${
+                                  selectedBlockId === null
+                                    ? "bg-[#141519] text-white"
+                                    : "bg-white border border-[#E5E0D8] text-[#111111] hover:bg-[#F4F1EC]"
+                                }`}
+                              >
+                                + Novo intervalo
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     <div
                       className={`grid transition-[grid-template-rows,opacity,transform,margin] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[grid-template-rows,opacity,transform] ${
@@ -4262,19 +5033,115 @@ export default function AdminDashboardPage() {
                       />
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={busyAction === "add-block"}
-                      onClick={() =>
-                        runAdminAction("add-block", {
-                          action: "add_block",
-                          ...newBlock,
-                        })
-                      }
-                      className="w-full py-3.5 rounded-xl bg-[#141519] hover:bg-zinc-800 text-white font-bold text-xs smooth-press cursor-pointer"
-                    >
-                      Registrar Bloqueio de Agenda
-                    </button>
+                    {selectedBlockId !== null ? (
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={
+                            busyAction === "update-block" ||
+                            busyAction === `del-blk-${selectedBlockId}`
+                          }
+                          onClick={() =>
+                            runAdminAction(
+                              "update-block",
+                              {
+                                action: "update_block",
+                                id: selectedBlockId,
+                                ...newBlock,
+                              },
+                              (resData) => {
+                                const updated = resData.block as
+                                  | ScheduleBlockItem
+                                  | undefined;
+                                if (updated) {
+                                  setNewBlock(blockToFormState(updated));
+                                  setSelectedBlockId(updated.id);
+                                }
+                              }
+                            )
+                          }
+                          className="flex-1 py-3.5 rounded-xl bg-[#141519] hover:bg-zinc-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 smooth-press cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                          {busyAction === "update-block" ? (
+                            <>
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              <span>Salvando...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Save className="w-3.5 h-3.5" />
+                              <span>Salvar Alterações do Bloqueio</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            busyAction === "update-block" ||
+                            busyAction === `del-blk-${selectedBlockId}`
+                          }
+                          onClick={() => {
+                            const idToDelete = selectedBlockId;
+                            const dateToDelete = newBlock.date;
+                            runAdminAction(
+                              `del-blk-${idToDelete}`,
+                              {
+                                action: "delete_block",
+                                id: idToDelete,
+                              },
+                              () =>
+                                handleAfterBlockDeleted(
+                                  idToDelete,
+                                  dateToDelete
+                                )
+                            );
+                          }}
+                          className="px-4 py-3.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 font-bold text-xs flex items-center justify-center gap-1.5 smooth-press cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                          {busyAction === `del-blk-${selectedBlockId}` ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Removendo...</span>
+                            </>
+                          ) : (
+                            <span>Remover</span>
+                          )}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busyAction === "add-block"}
+                        onClick={() =>
+                          runAdminAction(
+                            "add-block",
+                            {
+                              action: "add_block",
+                              ...newBlock,
+                            },
+                            (resData) => {
+                              const created = resData.block as
+                                | ScheduleBlockItem
+                                | undefined;
+                              if (created) {
+                                setNewBlock(blockToFormState(created));
+                                setSelectedBlockId(created.id);
+                              }
+                            }
+                          )
+                        }
+                        className="w-full py-3.5 rounded-xl bg-[#141519] hover:bg-zinc-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 smooth-press cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {busyAction === "add-block" ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Registrando...</span>
+                          </>
+                        ) : (
+                          <span>Registrar Bloqueio de Agenda</span>
+                        )}
+                      </button>
+                    )}
                   </div>
 
                   {blocks.length > 0 && (
@@ -4282,9 +5149,13 @@ export default function AdminDashboardPage() {
                       {blocks.map((b) => (
                         <div
                           key={b.id}
-                          className="p-3 rounded-xl bg-[#FAF8F5] flex items-center justify-between text-xs animate-expand"
+                          className={`p-3 rounded-xl flex items-center justify-between gap-2 text-xs animate-expand border transition-colors ${
+                            selectedBlockId === b.id
+                              ? "bg-red-50/60 border-red-200"
+                              : "bg-[#FAF8F5] border-transparent"
+                          }`}
                         >
-                          <div>
+                          <div className="min-w-0">
                             <span className="font-bold text-[#111111]">
                               {b.date.split("-").reverse().join("/")}
                             </span>{" "}
@@ -4294,18 +5165,40 @@ export default function AdminDashboardPage() {
                               : `${b.startTime} às ${b.endTime}`}{" "}
                             ({b.reason})
                           </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              runAdminAction(`del-blk-${b.id}`, {
-                                action: "delete_block",
-                                id: b.id,
-                              })
-                            }
-                            className="text-red-600 font-bold hover:underline cursor-pointer"
-                          >
-                            Remover
-                          </button>
+                          <div className="flex items-center gap-3 shrink-0">
+                            <button
+                              type="button"
+                              disabled={busyAction === `del-blk-${b.id}`}
+                              onClick={() => openBlockEditModal(b)}
+                              className="text-[#111111] font-bold hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              Editar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction === `del-blk-${b.id}`}
+                              onClick={() =>
+                                runAdminAction(
+                                  `del-blk-${b.id}`,
+                                  {
+                                    action: "delete_block",
+                                    id: b.id,
+                                  },
+                                  () => handleAfterBlockDeleted(b.id, b.date)
+                                )
+                              }
+                              className="text-red-600 font-bold hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                            >
+                              {busyAction === `del-blk-${b.id}` ? (
+                                <>
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  <span>Removendo...</span>
+                                </>
+                              ) : (
+                                <span>Remover</span>
+                              )}
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -5642,6 +6535,211 @@ export default function AdminDashboardPage() {
                   className="px-4 py-3.5 rounded-[18px] bg-[#F4F1EC] text-xs font-bold smooth-press cursor-pointer"
                 >
                   Cancelar
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </AnimatedModal>
+
+      {/* ==================== MODAL: EDITAR BLOQUEIO DE AGENDA ==================== */}
+      <AnimatedModal
+        open={Boolean(editingBlockModal)}
+        onClose={() => setEditingBlockModal(null)}
+      >
+        {editingBlockModal && (
+          <>
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-[#111111]">
+                Editar Bloqueio de Agenda
+              </h3>
+              <button
+                type="button"
+                aria-label="Fechar"
+                onClick={() => setEditingBlockModal(null)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-[#78716C] hover:bg-black/5 smooth-press cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-[#78716C] block mb-1">
+                    Data
+                  </label>
+                  <DatePicker
+                    variant="input"
+                    title="Data do Bloqueio"
+                    value={editingBlockModal.date}
+                    blockedDates={blockedDates}
+                    onChange={(d) =>
+                      setEditingBlockModal({ ...editingBlockModal, date: d })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-[#78716C] block mb-1">
+                    Tipo
+                  </label>
+                  <select
+                    value={editingBlockModal.type}
+                    onChange={(e) =>
+                      setEditingBlockModal({
+                        ...editingBlockModal,
+                        type: e.target.value === "horario" ? "horario" : "dia",
+                      })
+                    }
+                    className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-2.5 text-xs font-medium"
+                  >
+                    <option value="dia">Dia inteiro</option>
+                    <option value="horario">Intervalo</option>
+                  </select>
+                </div>
+              </div>
+
+              <div
+                className={`grid transition-[grid-template-rows,opacity,transform,margin] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[grid-template-rows,opacity,transform] ${
+                  editingBlockModal.type === "horario"
+                    ? "grid-rows-[1fr] opacity-100 translate-y-0 mt-3"
+                    : "grid-rows-[0fr] opacity-0 -translate-y-1.5 pointer-events-none mt-0"
+                }`}
+              >
+                <div className="overflow-hidden">
+                  <div className="grid grid-cols-2 gap-2.5 pt-0.5">
+                    <div>
+                      <label className="text-[10px] font-bold uppercase text-[#78716C] block mb-1">
+                        Início
+                      </label>
+                      <input
+                        type="time"
+                        value={editingBlockModal.startTime}
+                        onChange={(e) =>
+                          setEditingBlockModal({
+                            ...editingBlockModal,
+                            startTime: e.target.value,
+                          })
+                        }
+                        className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-2.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold uppercase text-[#78716C] block mb-1">
+                        Fim
+                      </label>
+                      <input
+                        type="time"
+                        value={editingBlockModal.endTime}
+                        onChange={(e) =>
+                          setEditingBlockModal({
+                            ...editingBlockModal,
+                            endTime: e.target.value,
+                          })
+                        }
+                        className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-2.5 text-xs"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold uppercase text-[#78716C] block mb-1">
+                  Motivo
+                </label>
+                <input
+                  type="text"
+                  value={editingBlockModal.reason}
+                  onChange={(e) =>
+                    setEditingBlockModal({
+                      ...editingBlockModal,
+                      reason: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-xs font-medium"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={
+                    busyAction === "update-block-modal" ||
+                    busyAction === `del-blk-${editingBlockModal.id}`
+                  }
+                  onClick={() => {
+                    const modalBlock = editingBlockModal;
+                    runAdminAction(
+                      "update-block-modal",
+                      {
+                        action: "update_block",
+                        id: modalBlock.id,
+                        date: modalBlock.date,
+                        type: modalBlock.type,
+                        startTime: modalBlock.startTime,
+                        endTime: modalBlock.endTime,
+                        reason: modalBlock.reason,
+                      },
+                      (resData) => {
+                        const updated = resData.block as
+                          | ScheduleBlockItem
+                          | undefined;
+                        if (updated) {
+                          if (
+                            selectedBlockId === updated.id ||
+                            newBlock.date === updated.date
+                          ) {
+                            setNewBlock(blockToFormState(updated));
+                            setSelectedBlockId(updated.id);
+                          }
+                        }
+                        setEditingBlockModal(null);
+                      }
+                    );
+                  }}
+                  className="flex-1 py-3.5 rounded-[18px] bg-[#141519] hover:bg-zinc-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 smooth-press cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  {busyAction === "update-block-modal" ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Salvando...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-4 h-4" />
+                      <span>Salvar Alterações</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    busyAction === "update-block-modal" ||
+                    busyAction === `del-blk-${editingBlockModal.id}`
+                  }
+                  onClick={() => {
+                    const idToDelete = editingBlockModal.id;
+                    const dateToDelete = editingBlockModal.date;
+                    runAdminAction(
+                      `del-blk-${idToDelete}`,
+                      {
+                        action: "delete_block",
+                        id: idToDelete,
+                      },
+                      () => handleAfterBlockDeleted(idToDelete, dateToDelete)
+                    );
+                  }}
+                  className="px-4 py-3.5 rounded-[18px] bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold flex items-center justify-center gap-1.5 smooth-press cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  {busyAction === `del-blk-${editingBlockModal.id}` ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Removendo...</span>
+                    </>
+                  ) : (
+                    <span>Remover</span>
+                  )}
                 </button>
               </div>
             </div>

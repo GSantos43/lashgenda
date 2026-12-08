@@ -18,6 +18,7 @@ export interface AdminNavState {
   superTab: SuperAdminTab;
   superViewStudioMode: boolean;
   agendaDate?: string;
+  agendaSearch?: string;
 }
 
 export const DEFAULT_ADMIN_NAV_STATE: AdminNavState = {
@@ -65,6 +66,7 @@ export function parseAdminNavFromSearch(
   const rawSuperTab = params.get("superTab") as SuperAdminTab | null;
   const rawStudio = params.get("studio");
   const rawDate = params.get("date");
+  const rawSearch = params.get("q")?.trim();
 
   const bottomTab: AdminBottomTab =
     rawTab && VALID_BOTTOM_TABS.has(rawTab)
@@ -104,6 +106,7 @@ export function parseAdminNavFromSearch(
     superTab,
     superViewStudioMode,
     ...(agendaDate ? { agendaDate } : {}),
+    ...(rawSearch ? { agendaSearch: rawSearch } : {}),
   };
 }
 
@@ -131,6 +134,14 @@ export function buildAdminNavUrl(
 
   if (state.bottomTab === "agenda" && state.agendaSubTab !== "agenda") {
     params.set("agendaSub", state.agendaSubTab);
+  }
+
+  if (
+    state.bottomTab === "agenda" &&
+    state.agendaSubTab === "agenda" &&
+    state.agendaSearch?.trim()
+  ) {
+    params.set("q", state.agendaSearch.trim());
   }
 
   if (state.bottomTab === "configuracoes" && state.configSubTab !== "linktree") {

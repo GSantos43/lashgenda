@@ -37,6 +37,15 @@ import {
   type WeeklySlots,
 } from "@/lib/schedule";
 import { buildAppointmentReminderMessage } from "@/lib/whatsapp-message";
+import {
+  buildGeoapifyAutocompleteUrl,
+  formatGeoapifyAddress,
+  formatGeoapifyAreaSummary,
+  mapGeoapifyAutocompleteResults,
+  parseFormattedGeoapifyAddress,
+  type GeoapifyAddressSuggestion,
+  type GeoapifyVerifiedAddressBase,
+} from "@/lib/geoapify-address";
 
 interface ServiceItem {
   id: number;
@@ -170,6 +179,17 @@ function AtendimentoDetailContent() {
   });
   const [editError, setEditError] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [editAddressStreetQuery, setEditAddressStreetQuery] = useState("");
+  const [editAddressNumber, setEditAddressNumber] = useState("");
+  const [editAddressComplement, setEditAddressComplement] = useState("");
+  const [editAddressVerifiedBase, setEditAddressVerifiedBase] =
+    useState<GeoapifyVerifiedAddressBase | null>(null);
+  const [editGeoSuggestions, setEditGeoSuggestions] = useState<
+    GeoapifyAddressSuggestion[]
+  >([]);
+  const [editGeoSearchedQuery, setEditGeoSearchedQuery] = useState("");
+  const [loadingEditGeo, setLoadingEditGeo] = useState(false);
+  const [showEditGeoDropdown, setShowEditGeoDropdown] = useState(false);
   const [coords, setCoords] = useState<{ lat: number; lon: number } | null>(
     null
   );
@@ -456,6 +476,17 @@ function AtendimentoDetailContent() {
 
   const openEditModal = () => {
     if (!appointment) return;
+    const parsedAddress = parseFormattedGeoapifyAddress(
+      appointment.clientAddress || ""
+    );
+    setEditAddressStreetQuery(parsedAddress.streetQuery);
+    setEditAddressNumber(parsedAddress.number);
+    setEditAddressComplement(parsedAddress.complement);
+    setEditAddressVerifiedBase(parsedAddress.verifiedBase);
+    setEditGeoSuggestions([]);
+    setEditGeoSearchedQuery("");
+    setLoadingEditGeo(false);
+    setShowEditGeoDropdown(false);
     setEditForm({
       serviceId: appointment.serviceId ? String(appointment.serviceId) : "",
       price: String(appointment.price ?? 0),
@@ -469,6 +500,59 @@ function AtendimentoDetailContent() {
     setEditError("");
     setEditModalOpen(true);
   };
+
+  const formattedEditAddress = formatGeoapifyAddress({
+    verifiedBase: editAddressVerifiedBase,
+    streetQuery: editAddressStreetQuery,
+    number: editAddressNumber,
+    complement: editAddressComplement,
+  });
+
+  const trimmedEditStreetQuery = editAddressStreetQuery.trim();
+  const canSearchEditGeo = Boolean(
+    editModalOpen &&
+      trimmedEditStreetQuery.length >= 3 &&
+      !(
+        editAddressVerifiedBase &&
+        trimmedEditStreetQuery ===
+          (editAddressVerifiedBase.street || editAddressVerifiedBase.formatted)
+      )
+  );
+
+  // Debounced Geoapify address autocomplete for appointment edit modal
+  useEffect(() => {
+    if (!canSearchEditGeo) return;
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        setLoadingEditGeo(true);
+        const url = buildGeoapifyAutocompleteUrl(
+          trimmedEditStreetQuery,
+          process.env.NEXT_PUBLIC_GEOAPIFY_KEY
+        );
+        const res = await fetch(url, { signal: controller.signal });
+        if (!res.ok) {
+          setEditGeoSuggestions([]);
+          return;
+        }
+        const data = await res.json();
+        setEditGeoSuggestions(mapGeoapifyAutocompleteResults(data?.results));
+        setEditGeoSearchedQuery(trimmedEditStreetQuery);
+      } catch {
+        // ignore abort errors
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoadingEditGeo(false);
+        }
+      }
+    }, 350);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [canSearchEditGeo, trimmedEditStreetQuery]);
 
   const normalizePhoneDigits = (raw: string) => {
     const digits = (raw || "").replace(/\D/g, "");
@@ -534,7 +618,7 @@ function AtendimentoDetailContent() {
         editForm.clientName.trim() !== (appointment.clientName || "").trim() ||
         normalizePhoneDigits(editForm.clientPhone) !==
           normalizePhoneDigits(appointment.clientPhone || "") ||
-        editForm.clientAddress.trim() !==
+        formattedEditAddress.trim() !==
           (appointment.clientAddress || "").trim() ||
         editForm.clientNotes.trim() !== (appointment.clientNotes || "").trim())
   );
@@ -567,7 +651,7 @@ function AtendimentoDetailContent() {
           time: normalizedEditTime,
           clientName: editForm.clientName,
           clientPhone: editForm.clientPhone,
-          clientAddress: editForm.clientAddress,
+          clientAddress: formattedEditAddress,
           clientNotes: editForm.clientNotes,
         }),
       });
@@ -1300,28 +1384,200 @@ function AtendimentoDetailContent() {
             />
           </div>
 
-          <div>
-            <label
-              htmlFor="admin-edit-client-address"
-              className="text-[10px] font-bold uppercase text-[#78716C] block mb-1"
-            >
-              Endereço (Atendimento a Domicílio)
-            </label>
-            <textarea
-              id="admin-edit-client-address"
-              rows={2}
-              disabled={savingEdit}
-              value={editForm.clientAddress}
-              onChange={(e) => {
-                setEditForm((prev) => ({
-                  ...prev,
-                  clientAddress: e.target.value,
-                }));
-                setEditError("");
-              }}
-              placeholder="Rua, número, bairro, complemento..."
-              className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-xs font-medium text-[#111111] resize-none"
-            />
+          {/* ENDEREÇO PARA ATENDIMENTO A DOMICÍLIO (Geoapify Autocomplete + Número e Complemento) */}
+          <div className="space-y-2.5">
+            <div className="relative">
+              <div className="flex items-center justify-between mb-1">
+                <label
+                  htmlFor="admin-edit-client-address"
+                  className="text-[10px] font-bold uppercase text-[#78716C] block"
+                >
+                  Endereço (Atendimento a Domicílio)
+                </label>
+                {editAddressVerifiedBase ? (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-[#10B981]">
+                    <Check className="w-3 h-3 stroke-[2.8]" />
+                    <span>Localizado no Maps</span>
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-semibold text-[#A8A29E]">
+                    Busca no mapa
+                  </span>
+                )}
+              </div>
+
+              <div className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 flex items-center gap-2">
+                <MapPin
+                  className={`w-4 h-4 shrink-0 transition-colors ${
+                    editAddressVerifiedBase
+                      ? "text-[#10B981]"
+                      : "text-[#9CA3AF]"
+                  }`}
+                />
+                <input
+                  id="admin-edit-client-address"
+                  type="text"
+                  name="geoapify_edit_street_search"
+                  autoComplete="new-password"
+                  disabled={savingEdit}
+                  value={editAddressStreetQuery}
+                  onFocus={() => setShowEditGeoDropdown(true)}
+                  onBlur={() => {
+                    setTimeout(() => setShowEditGeoDropdown(false), 180);
+                  }}
+                  onChange={(e) => {
+                    const nextValue = e.target.value;
+                    setEditAddressStreetQuery(nextValue);
+                    setEditAddressVerifiedBase(null);
+                    if (nextValue.trim().length < 3) {
+                      setEditGeoSuggestions([]);
+                      setLoadingEditGeo(false);
+                    }
+                    setShowEditGeoDropdown(true);
+                    setEditError("");
+                  }}
+                  placeholder="Digite a rua, avenida ou CEP..."
+                  className="w-full bg-transparent text-xs font-medium text-[#111111] placeholder:text-[#A8A29E] focus:outline-none disabled:opacity-60"
+                />
+                {canSearchEditGeo && loadingEditGeo && (
+                  <Loader2 className="w-3.5 h-3.5 text-[#78716C] animate-spin shrink-0" />
+                )}
+                {editAddressStreetQuery && !(canSearchEditGeo && loadingEditGeo) && !savingEdit && (
+                  <button
+                    type="button"
+                    aria-label="Limpar endereço"
+                    onClick={() => {
+                      setEditAddressStreetQuery("");
+                      setEditAddressNumber("");
+                      setEditAddressComplement("");
+                      setEditAddressVerifiedBase(null);
+                      setEditGeoSuggestions([]);
+                      setEditGeoSearchedQuery("");
+                      setLoadingEditGeo(false);
+                      setEditError("");
+                    }}
+                    className="w-5 h-5 rounded-full bg-[#EFECE6] hover:bg-[#E5E0D8] flex items-center justify-center text-[#78716C] shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {editAddressVerifiedBase && (
+                <p className="text-[11px] font-medium text-[#78716C] mt-1 pl-1 truncate">
+                  {formatGeoapifyAreaSummary(editAddressVerifiedBase)}
+                </p>
+              )}
+
+              {/* Dropdown de sugestões Geoapify */}
+              {showEditGeoDropdown &&
+                canSearchEditGeo &&
+                (editGeoSuggestions.length > 0 ||
+                  (!loadingEditGeo &&
+                    editGeoSearchedQuery === trimmedEditStreetQuery)) && (
+                  <ScrollArea
+                    maxHeightClass="max-h-44"
+                    className="mt-1.5 p-1.5 rounded-xl bg-white border border-[#E5E0D8] shadow-[0_8px_24px_rgba(0,0,0,0.08)] space-y-1"
+                  >
+                    {editGeoSuggestions.length === 0 ? (
+                      <p className="text-[11px] text-[#78716C] py-2 px-2">
+                        Nenhum endereço encontrado. Tente digitar o nome da rua
+                        ou CEP.
+                      </p>
+                    ) : (
+                      editGeoSuggestions.map((item) => (
+                        <button
+                          key={item.placeId}
+                          type="button"
+                          disabled={savingEdit}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            setEditAddressStreetQuery(
+                              item.street || item.line1
+                            );
+                            if (
+                              item.housenumber &&
+                              !editAddressNumber.trim()
+                            ) {
+                              setEditAddressNumber(item.housenumber);
+                            }
+                            setEditAddressVerifiedBase({
+                              street: item.street || item.line1,
+                              suburb: item.suburb,
+                              city: item.city,
+                              state: item.state,
+                              postcode: item.postcode,
+                              formatted: item.formatted,
+                            });
+                            setEditGeoSuggestions([]);
+                            setLoadingEditGeo(false);
+                            setShowEditGeoDropdown(false);
+                            setEditError("");
+                          }}
+                          className="w-full p-2.5 rounded-xl bg-[#FAF8F5] hover:bg-[#F3EFEA] text-left flex items-start gap-2.5 transition cursor-pointer"
+                        >
+                          <MapPin className="w-3.5 h-3.5 text-[#111111] shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-extrabold text-[#111111] truncate">
+                              {item.line1}
+                            </p>
+                            {item.line2 && (
+                              <p className="text-[11px] font-medium text-[#78716C] truncate">
+                                {item.line2}
+                              </p>
+                            )}
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </ScrollArea>
+                )}
+            </div>
+
+            <div className="grid grid-cols-5 gap-2">
+              <div className="col-span-2">
+                <label
+                  htmlFor="admin-edit-address-num"
+                  className="text-[10px] font-bold uppercase text-[#78716C] block mb-1"
+                >
+                  Número
+                </label>
+                <input
+                  id="admin-edit-address-num"
+                  type="text"
+                  autoComplete="off"
+                  disabled={savingEdit}
+                  value={editAddressNumber}
+                  onChange={(e) => {
+                    setEditAddressNumber(e.target.value);
+                    setEditError("");
+                  }}
+                  placeholder="Ex: 120"
+                  className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-xs font-medium text-[#111111]"
+                />
+              </div>
+              <div className="col-span-3">
+                <label
+                  htmlFor="admin-edit-address-comp"
+                  className="text-[10px] font-bold uppercase text-[#78716C] block mb-1"
+                >
+                  Complemento (Opcional)
+                </label>
+                <input
+                  id="admin-edit-address-comp"
+                  type="text"
+                  autoComplete="off"
+                  disabled={savingEdit}
+                  value={editAddressComplement}
+                  onChange={(e) => {
+                    setEditAddressComplement(e.target.value);
+                    setEditError("");
+                  }}
+                  placeholder="Casa, Apto, Ref..."
+                  className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-xs font-medium text-[#111111]"
+                />
+              </div>
+            </div>
           </div>
 
           <div>

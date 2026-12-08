@@ -59,11 +59,30 @@ export function NavigationLoader({ children }: { children: ReactNode }) {
   }, [finishNavigation]);
 
   useEffect(() => {
+    try {
+      if (
+        typeof window !== "undefined" &&
+        window.history.length > 1 &&
+        sessionStorage.getItem("lashgenda:has-in-app-history") === "1"
+      ) {
+        setHasInAppHistory(true);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
     if (
       previousPathname.current !== null &&
       previousPathname.current !== pathname
     ) {
       setHasInAppHistory(true);
+      try {
+        sessionStorage.setItem("lashgenda:has-in-app-history", "1");
+      } catch {
+        // ignore storage errors
+      }
     }
     previousPathname.current = pathname;
 

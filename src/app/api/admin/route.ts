@@ -23,10 +23,15 @@ import {
   executeAppointmentStatusUpdate,
   executeManualAppointmentCreate,
   isUniqueSlotConstraintError,
-  normalizeAppointmentDate,
-  normalizeAppointmentTime,
 } from "@/lib/appointment-slot";
-import { timeToMinutes } from "@/lib/appointment-edit";
+import {
+  parseScheduleBlockId,
+  validateScheduleBlockInput,
+} from "@/lib/schedule-block";
+import {
+  acquireWeeklySlotsLock,
+  executeWeeklySlotsMutation,
+} from "@/lib/weekly-slots-transaction";
 
 export interface StoredPasskey {
   id: string;
@@ -301,10 +306,13 @@ function buildSessionToken(
 }
 
 async function getAuthRole(
-  req: NextRequest
+  req: NextRequest,
+  skipSeed = false
 ): Promise<"admin" | "superadmin" | null> {
   const token = req.cookies.get("lash_admin_session")?.value;
-  await ensureSeedData();
+  if (!skipSeed) {
+    await ensureSeedData();
+  }
   if (!token) return null;
   const config = await getStudioConfigRow();
   if (!config) return null;
@@ -455,18 +463,21 @@ export async function GET(req: NextRequest) {
         })()
       : null;
 
-    return NextResponse.json({
-      authenticated: true,
-      role,
-      hasRecoveryEmail,
-      config: safeConfigForRole,
-      links,
-      services,
-      appointments,
-      blocks,
-      blockedClients,
-      whatsappEvents,
-    });
+    return NextResponse.json(
+      {
+        authenticated: true,
+        role,
+        hasRecoveryEmail,
+        config: safeConfigForRole,
+        links,
+        services,
+        appointments,
+        blocks,
+        blockedClients,
+        whatsappEvents,
+      },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (error) {
     console.error("Error in GET /api/admin:", error);
     return NextResponse.json({ error: "Erro ao carregar painel admin" }, { status: 500 });
@@ -1064,11 +1075,56 @@ export async function POST(req: NextRequest) {
     }
 
     // All subsequent actions require authentication
-    const authRole = await getAuthRole(req);
+    const authRole = await getAuthRole(req, true);
     if (!authRole) {
       return NextResponse.json(
         { error: "Sessão expirada. Faça login novamente." },
         { status: 401 }
+      );
+    }
+
+    if (action === "mutate_weekly_slots") {
+      const result = await prisma.$transaction(async (tx) =>
+        executeWeeklySlotsMutation(
+          {
+            acquireLock: () => acquireWeeklySlotsLock(tx),
+            findStudioConfigForUpdate: async () => {
+              const rows = await tx.$queryRawUnsafe<
+                Array<{ availableSlotsJson: string; weeklySlotsJson: string }>
+              >(
+                `SELECT "availableSlotsJson", "weeklySlotsJson" FROM "StudioConfig" WHERE "id" = 1 FOR UPDATE`
+              );
+              return rows[0] ?? null;
+            },
+            updateWeeklySlotsJson: async (weeklySlotsJson) => {
+              await tx.studioConfig.update({
+                where: { id: 1 },
+                data: { weeklySlotsJson },
+              });
+            },
+          },
+          {
+            operation: body.operation,
+            operations: body.operations,
+          }
+        )
+      );
+
+      if ("error" in result) {
+        return NextResponse.json(
+          { error: result.error },
+          { status: result.status }
+        );
+      }
+
+      return NextResponse.json(
+        {
+          success: true,
+          weeklySlots: result.weeklySlots,
+          availableSlots: result.availableSlots,
+          message: "Horários atualizados!",
+        },
+        { headers: { "Cache-Control": "no-store" } }
       );
     }
 
@@ -1444,98 +1500,122 @@ export async function POST(req: NextRequest) {
         smtpPass,
       } = body;
 
-      const current = await getStudioConfigRow();
-      const isSuperAdmin = authRole === "superadmin";
-      const newUsername =
-        adminUsername?.trim() || current?.adminUsername || "isabele";
-      const newPassword =
-        adminPassword || current?.adminPassword || "Deus2006.";
-      const newSuperUser = isSuperAdmin
-        ? superAdminUsername?.trim() || current?.superAdminUsername || "fr4nce"
-        : current?.superAdminUsername || "fr4nce";
-      const newSuperPass = isSuperAdmin
-        ? superAdminPassword || current?.superAdminPassword || "yeshua77377"
-        : current?.superAdminPassword || "yeshua77377";
+      const { newUsername, newPassword, newSuperUser, newSuperPass } =
+        await prisma.$transaction(async (tx) => {
+          if (weeklySlots !== undefined || Array.isArray(availableSlots)) {
+            await acquireWeeklySlotsLock(tx);
+          }
 
-      await prisma.studioConfig.update({
-        where: { id: 1 },
-        data: {
-          studioName: studioName ?? current?.studioName,
-          professionalName: professionalName ?? current?.professionalName,
-          tagline: tagline ?? current?.tagline,
-          bio: bio ?? current?.bio,
-          address: address ?? current?.address,
-          whatsapp: whatsapp ? normalizePhone(whatsapp) : current?.whatsapp,
-          instagram: instagram ?? current?.instagram,
-          logoUrl: logoUrl ?? current?.logoUrl,
-          coverUrl: coverUrl ?? current?.coverUrl,
-          badgesJson: Array.isArray(badges)
-            ? JSON.stringify(badges)
-            : current?.badgesJson,
-          themeMode: themeMode ?? current?.themeMode,
-          minAdvanceHours:
-            typeof minAdvanceHours === "number"
-              ? minAdvanceHours
-              : current?.minAdvanceHours,
-          availableSlotsJson: Array.isArray(availableSlots)
-            ? JSON.stringify(normalizeSlots(availableSlots))
-            : current?.availableSlotsJson,
-          weeklySlotsJson:
-            weeklySlots !== undefined
-              ? JSON.stringify(
-                  normalizeWeeklySlots(weeklySlots) ??
-                    parseWeeklySlots(current?.weeklySlotsJson)
-                )
-              : current?.weeklySlotsJson,
-          portfolioJson: Array.isArray(portfolio)
-            ? JSON.stringify(portfolio)
-            : current?.portfolioJson,
-          whatsappMessageTemplate:
-            whatsappMessageTemplate ?? current?.whatsappMessageTemplate,
-          adminUsername: newUsername,
-          adminPassword: newPassword,
-        },
-      });
+          const rows = await tx.$queryRawUnsafe<FullStudioConfigRow[]>(
+            `SELECT * FROM "StudioConfig" WHERE "id" = 1 FOR UPDATE`
+          );
+          const current = rows[0] ?? null;
+          const isSuperAdmin = authRole === "superadmin";
+          const nextUsername =
+            adminUsername?.trim() || current?.adminUsername || "isabele";
+          const nextPassword =
+            adminPassword || current?.adminPassword || "Deus2006.";
+          const nextSuperUser = isSuperAdmin
+            ? superAdminUsername?.trim() ||
+              current?.superAdminUsername ||
+              "fr4nce"
+            : current?.superAdminUsername || "fr4nce";
+          const nextSuperPass = isSuperAdmin
+            ? superAdminPassword || current?.superAdminPassword || "yeshua77377"
+            : current?.superAdminPassword || "yeshua77377";
 
-      const nextAdminEmail =
-        adminEmail !== undefined
-          ? String(adminEmail).trim()
-          : current?.adminEmail || "";
-      const nextSuperEmail =
-        isSuperAdmin && superAdminEmail !== undefined
-          ? String(superAdminEmail).trim()
-          : current?.superAdminEmail || "guilhermefrance9@gmail.com";
-      const nextSmtpHost =
-        isSuperAdmin && smtpHost !== undefined
-          ? String(smtpHost).trim() || "smtp.gmail.com"
-          : current?.smtpHost || "smtp.gmail.com";
-      const nextSmtpPort =
-        isSuperAdmin && smtpPort !== undefined
-          ? Number(smtpPort) || 465
-          : current?.smtpPort || 465;
-      const rawSmtpUser =
-        isSuperAdmin && smtpUser !== undefined
-          ? String(smtpUser).trim()
-          : current?.smtpUser || "";
-      const nextSmtpUser = rawSmtpUser.includes("@")
-        ? rawSmtpUser
-        : current?.smtpUser || nextSuperEmail;
-      const nextSmtpPass =
-        isSuperAdmin && smtpPass !== undefined
-          ? String(smtpPass).trim()
-          : current?.smtpPass || "";
+          await tx.studioConfig.update({
+            where: { id: 1 },
+            data: {
+              studioName: studioName ?? current?.studioName,
+              professionalName: professionalName ?? current?.professionalName,
+              tagline: tagline ?? current?.tagline,
+              bio: bio ?? current?.bio,
+              address: address ?? current?.address,
+              whatsapp: whatsapp ? normalizePhone(whatsapp) : current?.whatsapp,
+              instagram: instagram ?? current?.instagram,
+              logoUrl: logoUrl ?? current?.logoUrl,
+              coverUrl: coverUrl ?? current?.coverUrl,
+              badgesJson: Array.isArray(badges)
+                ? JSON.stringify(badges)
+                : current?.badgesJson,
+              themeMode: themeMode ?? current?.themeMode,
+              minAdvanceHours:
+                typeof minAdvanceHours === "number"
+                  ? minAdvanceHours
+                  : current?.minAdvanceHours,
+              ...(Array.isArray(availableSlots)
+                ? {
+                    availableSlotsJson: JSON.stringify(
+                      normalizeSlots(availableSlots)
+                    ),
+                  }
+                : {}),
+              ...(weeklySlots !== undefined
+                ? {
+                    weeklySlotsJson: JSON.stringify(
+                      normalizeWeeklySlots(weeklySlots) ??
+                        parseWeeklySlots(current?.weeklySlotsJson)
+                    ),
+                  }
+                : {}),
+              portfolioJson: Array.isArray(portfolio)
+                ? JSON.stringify(portfolio)
+                : current?.portfolioJson,
+              whatsappMessageTemplate:
+                whatsappMessageTemplate ?? current?.whatsappMessageTemplate,
+              adminUsername: nextUsername,
+              adminPassword: nextPassword,
+            },
+          });
 
-      await prisma.$executeRawUnsafe(
-        `UPDATE "StudioConfig" SET "adminEmail" = $1, "superAdminUsername" = $2, "superAdminPassword" = $3, "superAdminEmail" = $4, "smtpHost" = $5, "smtpPort" = $6, "smtpUser" = $7, "smtpPass" = $8 WHERE "id" = 1`,
-        nextAdminEmail,
-        newSuperUser,
-        newSuperPass,
-        nextSuperEmail,
-        nextSmtpHost,
-        nextSmtpPort,
-        nextSmtpUser,
-        nextSmtpPass
-      );
+          const nextAdminEmail =
+            adminEmail !== undefined
+              ? String(adminEmail).trim()
+              : current?.adminEmail || "";
+          const nextSuperEmail =
+            isSuperAdmin && superAdminEmail !== undefined
+              ? String(superAdminEmail).trim()
+              : current?.superAdminEmail || "guilhermefrance9@gmail.com";
+          const nextSmtpHost =
+            isSuperAdmin && smtpHost !== undefined
+              ? String(smtpHost).trim() || "smtp.gmail.com"
+              : current?.smtpHost || "smtp.gmail.com";
+          const nextSmtpPort =
+            isSuperAdmin && smtpPort !== undefined
+              ? Number(smtpPort) || 465
+              : current?.smtpPort || 465;
+          const rawSmtpUser =
+            isSuperAdmin && smtpUser !== undefined
+              ? String(smtpUser).trim()
+              : current?.smtpUser || "";
+          const nextSmtpUser = rawSmtpUser.includes("@")
+            ? rawSmtpUser
+            : current?.smtpUser || nextSuperEmail;
+          const nextSmtpPass =
+            isSuperAdmin && smtpPass !== undefined
+              ? String(smtpPass).trim()
+              : current?.smtpPass || "";
+
+          await tx.$executeRawUnsafe(
+            `UPDATE "StudioConfig" SET "adminEmail" = $1, "superAdminUsername" = $2, "superAdminPassword" = $3, "superAdminEmail" = $4, "smtpHost" = $5, "smtpPort" = $6, "smtpUser" = $7, "smtpPass" = $8 WHERE "id" = 1`,
+            nextAdminEmail,
+            nextSuperUser,
+            nextSuperPass,
+            nextSuperEmail,
+            nextSmtpHost,
+            nextSmtpPort,
+            nextSmtpUser,
+            nextSmtpPass
+          );
+
+          return {
+            newUsername: nextUsername,
+            newPassword: nextPassword,
+            newSuperUser: nextSuperUser,
+            newSuperPass: nextSuperPass,
+          };
+        });
 
       const token =
         authRole === "superadmin"
@@ -1895,57 +1975,126 @@ export async function POST(req: NextRequest) {
 
     // Schedule Blocks / Folgas
     if (action === "add_block") {
-      const { date, type, startTime, endTime, reason } = body;
-      const normalizedDate = normalizeAppointmentDate(date);
-      if (!normalizedDate) {
+      const validation = validateScheduleBlockInput({
+        date: body.date,
+        type: body.type,
+        startTime: body.startTime,
+        endTime: body.endTime,
+        reason: body.reason,
+      });
+      if ("error" in validation) {
         return NextResponse.json(
-          { error: "Selecione uma data válida para o bloqueio." },
-          { status: 400 }
+          { error: validation.error },
+          { status: validation.status }
         );
       }
 
-      const blockType = type === "horario" ? "horario" : "dia";
-      let normalizedStart = "";
-      let normalizedEnd = "";
-      if (blockType === "horario") {
-        const parsedStart = normalizeAppointmentTime(startTime || "12:00");
-        const parsedEnd = normalizeAppointmentTime(endTime || "14:00");
-        if (
-          !parsedStart ||
-          !parsedEnd ||
-          timeToMinutes(parsedStart) >= timeToMinutes(parsedEnd)
-        ) {
+      if (validation.data.type === "dia") {
+        const existingFullDay = await prisma.scheduleBlock.findFirst({
+          where: { date: validation.data.date, type: "dia" },
+        });
+        if (existingFullDay) {
           return NextResponse.json(
             {
               error:
-                "Informe um intervalo de horário válido (o horário de início deve ser anterior ao término).",
+                "Esta data já possui um bloqueio de dia inteiro. Edite o bloqueio existente.",
             },
-            { status: 400 }
+            { status: 409 }
           );
         }
-        normalizedStart = parsedStart;
-        normalizedEnd = parsedEnd;
       }
 
-      await prisma.scheduleBlock.create({
-        data: {
-          date: normalizedDate,
-          type: blockType,
-          startTime: normalizedStart,
-          endTime: normalizedEnd,
-          reason:
-            (typeof reason === "string" ? reason.trim() : "") ||
-            "Agenda fechada / Folga",
-        },
+      const block = await prisma.scheduleBlock.create({
+        data: validation.data,
       });
       return NextResponse.json({
         success: true,
         message: "Bloqueio de agenda registrado!",
+        block,
+      });
+    }
+
+    if (action === "update_block") {
+      const blockId = parseScheduleBlockId(body.id);
+      if (!blockId) {
+        return NextResponse.json(
+          { error: "Bloqueio inválido." },
+          { status: 400 }
+        );
+      }
+
+      const existing = await prisma.scheduleBlock.findUnique({
+        where: { id: blockId },
+      });
+      if (!existing) {
+        return NextResponse.json(
+          { error: "Bloqueio não encontrado." },
+          { status: 404 }
+        );
+      }
+
+      const validation = validateScheduleBlockInput({
+        date: body.date,
+        type: body.type,
+        startTime: body.startTime,
+        endTime: body.endTime,
+        reason: body.reason,
+      });
+      if ("error" in validation) {
+        return NextResponse.json(
+          { error: validation.error },
+          { status: validation.status }
+        );
+      }
+
+      if (validation.data.type === "dia") {
+        const conflictingFullDay = await prisma.scheduleBlock.findFirst({
+          where: {
+            date: validation.data.date,
+            type: "dia",
+            id: { not: blockId },
+          },
+        });
+        if (conflictingFullDay) {
+          return NextResponse.json(
+            {
+              error:
+                "Esta data já possui um bloqueio de dia inteiro. Edite ou remova o bloqueio existente.",
+            },
+            { status: 409 }
+          );
+        }
+      }
+
+      const block = await prisma.scheduleBlock.update({
+        where: { id: blockId },
+        data: validation.data,
+      });
+      return NextResponse.json({
+        success: true,
+        message: "Bloqueio de agenda atualizado!",
+        block,
       });
     }
 
     if (action === "delete_block") {
-      await prisma.scheduleBlock.delete({ where: { id: Number(body.id) } });
+      const blockId = parseScheduleBlockId(body.id);
+      if (!blockId) {
+        return NextResponse.json(
+          { error: "Bloqueio inválido." },
+          { status: 400 }
+        );
+      }
+      const existing = await prisma.scheduleBlock.findUnique({
+        where: { id: blockId },
+      });
+      if (!existing) {
+        return NextResponse.json(
+          { error: "Bloqueio não encontrado." },
+          { status: 404 }
+        );
+      }
+      await prisma.scheduleBlock.delete({ where: { id: blockId } });
       return NextResponse.json({
         success: true,
         message: "Bloqueio removido!",

@@ -102,6 +102,24 @@ describe("admin-navigation — histórico de navegação no painel", () => {
     assert.equal(parsedStudio.bottomTab, "agenda");
   });
 
+  it("preserva busca por nome da cliente na aba Agenda", () => {
+    const url = buildAdminNavUrl(
+      {
+        ...DEFAULT_ADMIN_NAV_STATE,
+        bottomTab: "agenda",
+        agendaSubTab: "agenda",
+        agendaSearch: "Maria Clara",
+      },
+      "admin"
+    );
+    assert.equal(url, "/admin?tab=agenda&q=Maria+Clara");
+
+    const parsed = parseAdminNavFromSearch(url.split("?")[1] || "");
+    assert.equal(parsed.bottomTab, "agenda");
+    assert.equal(parsed.agendaSubTab, "agenda");
+    assert.equal(parsed.agendaSearch, "Maria Clara");
+  });
+
   it("ignora parâmetros inválidos e aplica fallback seguro", () => {
     const parsed = parseAdminNavFromSearch(
       "?tab=inexistente&agendaSub=x&configSub=y&superTab=z&date=invalida"

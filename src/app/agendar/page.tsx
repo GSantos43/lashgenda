@@ -309,7 +309,7 @@ function formatPhoneMask(val: string): string {
 
 function AgendarContent() {
   const router = useRouter();
-  const { startNavigation } = useNavigationLoader();
+  const { startNavigation, hasInAppHistory } = useNavigationLoader();
   const navigate = (href: string) => {
     startNavigation();
     router.push(href);
@@ -1007,7 +1007,18 @@ function AgendarContent() {
                 type="button"
                 onClick={() => {
                   resetBookingState();
-                  navigate("/");
+                  const canGoBack =
+                    hasInAppHistory ||
+                    (typeof window !== "undefined" &&
+                      window.history.length > 1 &&
+                      Boolean(document.referrer) &&
+                      document.referrer.startsWith(window.location.origin));
+                  if (canGoBack) {
+                    startNavigation();
+                    router.back();
+                  } else {
+                    navigate("/");
+                  }
                 }}
                 aria-label="Voltar"
                 className="w-8 h-8 -ml-1.5 rounded-full flex items-center justify-center text-[#111111] hover:bg-black/5 smooth-press cursor-pointer"

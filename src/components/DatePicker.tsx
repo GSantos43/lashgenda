@@ -32,6 +32,7 @@ interface DatePickerProps {
   label?: string; // Custom trigger text override
   variant?: "banner" | "pill" | "input" | "compact";
   title?: string;
+  blockedDates?: string[]; // Optional YYYY-MM-DD dates to highlight as blocked
 }
 
 const WEEKDAY_LABELS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
@@ -63,8 +64,14 @@ export function DatePicker({
   label,
   variant = "input",
   title = "Selecione uma data",
+  blockedDates,
 }: DatePickerProps) {
   const [open, setOpen] = useState(false);
+
+  const blockedDatesSet = useMemo(
+    () => new Set(blockedDates || []),
+    [blockedDates]
+  );
 
   const hasValidValue = Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value));
   const selectedDateObj = hasValidValue ? parseLocalYYYYMMDD(value) : undefined;
@@ -300,6 +307,7 @@ export function DatePicker({
               const isDisabled = Boolean(
                 minDateObj && isBefore(startOfDay(day), minDateObj)
               );
+              const isBlocked = blockedDatesSet.has(dateKey);
 
               return (
                 <button
@@ -307,11 +315,14 @@ export function DatePicker({
                   type="button"
                   disabled={isDisabled}
                   onClick={() => handleSelectDay(day)}
-                  className={`h-10 w-full rounded-[12px] text-[13px] flex items-center justify-center transition smooth-press ${
+                  title={isBlocked ? "Dia com bloqueio" : undefined}
+                  className={`relative h-10 w-full rounded-[12px] text-[13px] flex items-center justify-center transition smooth-press ${
                     isDisabled
                       ? "text-[#D0CBC3] opacity-45 cursor-not-allowed"
                       : isSelected
                       ? "bg-[#111111] text-white font-extrabold shadow-sm cursor-pointer"
+                      : isBlocked && isCurrentMonth
+                      ? "bg-red-50 text-red-700 font-extrabold hover:bg-red-100 cursor-pointer"
                       : isToday
                       ? "bg-[#EADCE0]/60 text-[#9D5C6D] font-extrabold underline cursor-pointer hover:bg-[#EADCE0]"
                       : isCurrentMonth
@@ -319,7 +330,14 @@ export function DatePicker({
                       : "text-[#A8A29E] font-medium opacity-70 hover:bg-[#EFECE6] cursor-pointer"
                   }`}
                 >
-                  {day.getDate()}
+                  <span>{day.getDate()}</span>
+                  {isBlocked && !isDisabled && (
+                    <span
+                      className={`absolute bottom-1 w-1.5 h-1.5 rounded-full ${
+                        isSelected ? "bg-red-400" : "bg-red-500"
+                      }`}
+                    />
+                  )}
                 </button>
               );
             })}
