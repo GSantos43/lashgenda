@@ -82,13 +82,13 @@ export function isUniqueSlotConstraintError(error: unknown): boolean {
 
 export async function acquireAppointmentSlotLock(
   tx: {
-    $queryRawUnsafe: (query: string, ...values: unknown[]) => Promise<unknown>;
+    $executeRawUnsafe: (query: string, ...values: unknown[]) => Promise<unknown>;
   },
   date: string,
   time: string
 ): Promise<void> {
   const lockKey = `appointment_slot:${date}:${time}`;
-  await tx.$queryRawUnsafe(
+  await tx.$executeRawUnsafe(
     `SELECT pg_advisory_xact_lock(hashtext($1))`,
     lockKey
   );

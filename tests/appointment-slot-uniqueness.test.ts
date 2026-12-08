@@ -6,6 +6,7 @@ import {
   ACTIVE_SLOT_UNIQUE_INDEX_NAME,
   REACTIVATE_SLOT_CONFLICT_MESSAGE,
   SLOT_ALREADY_BOOKED_MESSAGE,
+  acquireAppointmentSlotLock,
   executeAppointmentStatusUpdate,
   executeManualAppointmentCreate,
   isUniqueSlotConstraintError,
@@ -397,6 +398,24 @@ describe("lock de transação e concorrência na edição de agendamento", () =>
     assert.equal(successes.length, 1);
     assert.equal(conflicts.length, 1);
     assert.deepEqual(locks, ["2026-12-11:14:00", "2026-12-11:14:00"]);
+  });
+});
+
+describe("acquireAppointmentSlotLock", () => {
+  it("usa $executeRawUnsafe para adquirir advisory lock sem desserializar coluna void", async () => {
+    const calls: Array<{ query: string; values: unknown[] }> = [];
+    const tx = {
+      async $executeRawUnsafe(query: string, ...values: unknown[]) {
+        calls.push({ query, values });
+        return 1;
+      },
+    };
+
+    await acquireAppointmentSlotLock(tx, "2026-12-11", "14:00");
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].query, "SELECT pg_advisory_xact_lock(hashtext($1))");
+    assert.deepEqual(calls[0].values, ["appointment_slot:2026-12-11:14:00"]);
   });
 });
 
