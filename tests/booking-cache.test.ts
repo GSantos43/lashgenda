@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
   BOOKING_CACHE_STORAGE_KEY,
+  getClosedWeekdays,
   isSameBookingData,
   readBookingCache,
   writeBookingCache,
@@ -36,6 +37,7 @@ test("booking-cache grava, recupera e descarta imagens base64 muito grandes", ()
         logoUrl: "/isa.png",
         minAdvanceHours: 2,
         availableSlots: ["09:00", "11:00"],
+        weeklySlots: { "0": [], "1": ["09:00", "11:00"] },
         extraField: "ignored",
       },
       services: [
@@ -50,6 +52,7 @@ test("booking-cache grava, recupera e descarta imagens base64 muito grandes", ()
           featured: true,
         },
       ],
+      fullDayBlockedDates: ["2027-01-01", "2026-12-25", "2027-01-01", "invalid"],
     },
     storage,
     1700000000000
@@ -57,16 +60,27 @@ test("booking-cache grava, recupera e descarta imagens base64 muito grandes", ()
 
   assert.ok(written);
   assert.equal(written.services[0].imageUrl, "");
+  assert.deepEqual(written.fullDayBlockedDates, ["2026-12-25", "2027-01-01"]);
+  assert.deepEqual(getClosedWeekdays(written.config.weeklySlots), [0]);
 
   const restored = readBookingCache(storage);
   assert.ok(restored);
   assert.equal(restored.updatedAt, 1700000000000);
   assert.equal(restored.config.studioName, "Isabele Lash");
   assert.equal(restored.services.length, 1);
+  assert.deepEqual(restored.fullDayBlockedDates, ["2026-12-25", "2027-01-01"]);
   assert.equal(
     isSameBookingData(
-      { config: written.config, services: written.services },
-      { config: restored.config, services: restored.services }
+      {
+        config: written.config,
+        services: written.services,
+        fullDayBlockedDates: written.fullDayBlockedDates,
+      },
+      {
+        config: restored.config,
+        services: restored.services,
+        fullDayBlockedDates: restored.fullDayBlockedDates,
+      }
     ),
     true
   );
@@ -136,4 +150,16 @@ test("/agendar renderiza progressivamente sem skeleton bloqueante e usa /api/pub
     "utf8"
   );
   assert.match(slotsRouteSource, /Promise\.all/);
+
+  assert.match(publicRouteSource, /fullDayBlockedDates/);
+  assert.match(publicRouteSource, /where:\s*\{\s*type:\s*"dia"\s*\}/);
+  assert.match(agendarSource, /disabledDates=\{fullDayBlockedDates\}/);
+
+  const datePickerSource = readFileSync(
+    path.join(process.cwd(), "src/components/DatePicker.tsx"),
+    "utf8"
+  );
+  assert.match(datePickerSource, /disabledDates\?:\s*string\[\]/);
+  assert.match(datePickerSource, /disabledWeekdays\?:\s*number\[\]/);
+  assert.match(datePickerSource, /cursor-not-allowed/);
 });

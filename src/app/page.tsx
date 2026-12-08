@@ -9,6 +9,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { useNavigationLoader } from "@/components/NavigationLoader";
+import { LinktreeSparklePattern } from "@/components/LinktreeSparklePattern";
 import {
   isSameHomeData,
   normalizeHomePayload,
@@ -272,7 +273,9 @@ export default function LinktreeHomePage() {
   if (loading) {
     return (
       <div className="min-h-screen w-full bg-[#18181B] bg-gradient-to-b from-[#18181B] via-[#1f1d1b] to-[#18181B] flex justify-center items-start sm:py-8 px-0 sm:px-4 font-sans">
-        <main className="w-full max-w-[560px] min-h-screen sm:min-h-[820px] bg-[#FAF7F2] sm:rounded-2xl sm:border sm:border-[#C5A880]/40 px-4 sm:px-6 pt-6 pb-14 flex flex-col items-center animate-pulse">
+        <main className="w-full max-w-[560px] min-h-screen sm:min-h-[820px] bg-[#FAF7F2] sm:rounded-2xl sm:border sm:border-[#C5A880]/40 px-4 sm:px-6 pt-6 pb-14 flex flex-col items-center relative overflow-hidden">
+          <LinktreeSparklePattern />
+          <div className="relative z-10 w-full flex-1 flex flex-col items-center animate-pulse">
           {/* Top Share Button Skeleton */}
           <div className="w-full flex justify-end mb-1">
             <div className="w-9 h-9 rounded-lg bg-[#EDE8E0]" />
@@ -299,6 +302,7 @@ export default function LinktreeHomePage() {
                 className="w-full min-h-[58px] rounded-xl bg-[#E8E2D9]"
               />
             ))}
+          </div>
           </div>
         </main>
       </div>
@@ -328,8 +332,10 @@ export default function LinktreeHomePage() {
       {/* Main Linktree Card Container (Neutral #FAF7F2 with subtle Tertiary #C5A880 border & reduced border-radius) */}
       <main
         key={enterKey}
-        className="w-full max-w-[560px] min-h-screen sm:min-h-[820px] bg-[#FAF7F2] sm:rounded-2xl sm:border sm:border-[#C5A880]/40 sm:shadow-[0_20px_60px_rgba(0,0,0,0.45)] px-4 sm:px-6 pt-6 pb-14 flex flex-col items-center relative animate-card"
+        className="w-full max-w-[560px] min-h-screen sm:min-h-[820px] bg-[#FAF7F2] sm:rounded-2xl sm:border sm:border-[#C5A880]/40 sm:shadow-[0_20px_60px_rgba(0,0,0,0.45)] px-4 sm:px-6 pt-6 pb-14 flex flex-col items-center relative overflow-hidden animate-card"
       >
+        <LinktreeSparklePattern />
+        <div className="relative z-10 w-full flex-1 flex flex-col items-center">
         {/* Top Share Button */}
         <div
           className="w-full flex justify-end mb-1 animate-card"
@@ -512,6 +518,7 @@ export default function LinktreeHomePage() {
             </span>
           </div>
         )}
+        </div>
       </main>
     </div>
   );

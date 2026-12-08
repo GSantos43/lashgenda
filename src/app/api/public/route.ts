@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
     const scope = req.nextUrl.searchParams.get("scope");
 
     if (scope === "booking") {
-      let [config, services] = await Promise.all([
+      let [config, services, fullDayBlocks] = await Promise.all([
         prisma.studioConfig.findUnique({
           where: { id: 1 },
           select: BOOKING_CONFIG_SELECT,
@@ -40,11 +40,16 @@ export async function GET(req: NextRequest) {
           orderBy: [{ order: "asc" }, { id: "asc" }],
           select: BOOKING_SERVICE_SELECT,
         }),
+        prisma.scheduleBlock.findMany({
+          where: { type: "dia" },
+          select: { date: true },
+          orderBy: { date: "asc" },
+        }),
       ]);
 
       if (!config) {
         await ensureSeedData();
-        [config, services] = await Promise.all([
+        [config, services, fullDayBlocks] = await Promise.all([
           prisma.studioConfig.findUnique({
             where: { id: 1 },
             select: BOOKING_CONFIG_SELECT,
@@ -53,6 +58,11 @@ export async function GET(req: NextRequest) {
             where: { active: true },
             orderBy: [{ order: "asc" }, { id: "asc" }],
             select: BOOKING_SERVICE_SELECT,
+          }),
+          prisma.scheduleBlock.findMany({
+            where: { type: "dia" },
+            select: { date: true },
+            orderBy: { date: "asc" },
           }),
         ]);
       }
@@ -63,6 +73,10 @@ export async function GET(req: NextRequest) {
           { status: 404 }
         );
       }
+
+      const fullDayBlockedDates = Array.from(
+        new Set(fullDayBlocks.map((b) => b.date))
+      ).sort();
 
       return NextResponse.json(
         {
@@ -77,6 +91,7 @@ export async function GET(req: NextRequest) {
             weeklySlots: parseWeeklySlots(config.weeklySlotsJson),
           },
           services,
+          fullDayBlockedDates,
         },
         { headers: { "Cache-Control": "no-store" } }
       );
@@ -146,11 +161,16 @@ export async function GET(req: NextRequest) {
           : config.whatsappMessageTemplate,
     };
 
+    const fullDayBlockedDates = Array.from(
+      new Set(blocks.filter((b) => b.type === "dia").map((b) => b.date))
+    ).sort();
+
     return NextResponse.json({
       config: safeConfig,
       links,
       services,
       blocks,
+      fullDayBlockedDates,
     });
   } catch (error: unknown) {
     console.error("Error in GET /api/public:", error);

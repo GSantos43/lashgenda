@@ -32,7 +32,9 @@ interface DatePickerProps {
   label?: string; // Custom trigger text override
   variant?: "banner" | "pill" | "input" | "compact";
   title?: string;
-  blockedDates?: string[]; // Optional YYYY-MM-DD dates to highlight as blocked
+  blockedDates?: string[]; // Optional YYYY-MM-DD dates to highlight as blocked (still selectable, e.g. admin)
+  disabledDates?: string[]; // Optional YYYY-MM-DD dates that are unavailable/unselectable
+  disabledWeekdays?: number[]; // Optional weekdays (0=Sun..6=Sat) that are unavailable/unselectable
 }
 
 const WEEKDAY_LABELS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
@@ -65,12 +67,24 @@ export function DatePicker({
   variant = "input",
   title = "Selecione uma data",
   blockedDates,
+  disabledDates,
+  disabledWeekdays,
 }: DatePickerProps) {
   const [open, setOpen] = useState(false);
 
   const blockedDatesSet = useMemo(
     () => new Set(blockedDates || []),
     [blockedDates]
+  );
+
+  const disabledDatesSet = useMemo(
+    () => new Set(disabledDates || []),
+    [disabledDates]
+  );
+
+  const disabledWeekdaysSet = useMemo(
+    () => new Set(disabledWeekdays || []),
+    [disabledWeekdays]
   );
 
   const hasValidValue = Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value));
@@ -109,16 +123,30 @@ export function DatePicker({
     setOpen(true);
   };
 
+  const isDayDisabled = (day: Date): boolean => {
+    if (minDateObj && isBefore(startOfDay(day), minDateObj)) return true;
+    const dateKey = formatToYYYYMMDD(day);
+    if (disabledDatesSet.has(dateKey)) return true;
+    if (disabledWeekdaysSet.has(day.getDay())) return true;
+    return false;
+  };
+
+  const getQuickOffsetDate = (offsetDays: number): Date => {
+    const d = new Date();
+    d.setDate(d.getDate() + offsetDays);
+    return d;
+  };
+
   const handleSelectDay = (day: Date) => {
-    if (minDateObj && isBefore(startOfDay(day), minDateObj)) return;
+    if (isDayDisabled(day)) return;
     const formatted = formatToYYYYMMDD(day);
     onChange(formatted);
     setOpen(false);
   };
 
   const selectQuickOffset = (offsetDays: number) => {
-    const d = new Date();
-    d.setDate(d.getDate() + offsetDays);
+    const d = getQuickOffsetDate(offsetDays);
+    if (isDayDisabled(d)) return;
     const formatted = formatToYYYYMMDD(d);
     if (minDate && formatted < minDate) return;
     setMonth(startOfMonth(d));
@@ -234,27 +262,30 @@ export function DatePicker({
 
         {/* Quick Presets */}
         <div className="grid grid-cols-3 gap-2">
-          <button
-            type="button"
-            onClick={() => selectQuickOffset(0)}
-            className="py-2 px-3 rounded-xl bg-[#F4F1EC] hover:bg-[#EADCE0] text-[#111111] text-[11px] font-extrabold transition smooth-press cursor-pointer"
-          >
-            Hoje
-          </button>
-          <button
-            type="button"
-            onClick={() => selectQuickOffset(1)}
-            className="py-2 px-3 rounded-xl bg-[#F4F1EC] hover:bg-[#EADCE0] text-[#111111] text-[11px] font-extrabold transition smooth-press cursor-pointer"
-          >
-            Amanhã
-          </button>
-          <button
-            type="button"
-            onClick={() => selectQuickOffset(7)}
-            className="py-2 px-3 rounded-xl bg-[#F4F1EC] hover:bg-[#EADCE0] text-[#111111] text-[11px] font-extrabold transition smooth-press cursor-pointer"
-          >
-            +7 dias
-          </button>
+          {[
+            { offset: 0, label: "Hoje" },
+            { offset: 1, label: "Amanhã" },
+            { offset: 7, label: "+7 dias" },
+          ].map((preset) => {
+            const presetDisabled = isDayDisabled(
+              getQuickOffsetDate(preset.offset)
+            );
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                disabled={presetDisabled}
+                onClick={() => selectQuickOffset(preset.offset)}
+                className={`py-2 px-3 rounded-xl bg-[#F4F1EC] text-[#111111] text-[11px] font-extrabold transition ${
+                  presetDisabled
+                    ? "opacity-40 cursor-not-allowed"
+                    : "hover:bg-[#EADCE0] smooth-press cursor-pointer"
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
         </div>
 
         {/* Custom Month Navigation Header + Calendar Grid */}
@@ -304,8 +335,12 @@ export function DatePicker({
                 selectedDateObj && isSameDay(day, selectedDateObj)
               );
               const isToday = isSameDay(day, todayObj);
+              const isUnavailableBlocked =
+                disabledDatesSet.has(dateKey) ||
+                disabledWeekdaysSet.has(day.getDay());
               const isDisabled = Boolean(
-                minDateObj && isBefore(startOfDay(day), minDateObj)
+                (minDateObj && isBefore(startOfDay(day), minDateObj)) ||
+                  isUnavailableBlocked
               );
               const isBlocked = blockedDatesSet.has(dateKey);
 
@@ -314,20 +349,27 @@ export function DatePicker({
                   key={dateKey}
                   type="button"
                   disabled={isDisabled}
+                  aria-disabled={isDisabled || undefined}
                   onClick={() => handleSelectDay(day)}
-                  title={isBlocked ? "Dia com bloqueio" : undefined}
-                  className={`relative h-10 w-full rounded-[12px] text-[13px] flex items-center justify-center transition smooth-press ${
+                  title={
+                    isUnavailableBlocked
+                      ? "Dia indisponível"
+                      : isBlocked
+                      ? "Dia com bloqueio"
+                      : undefined
+                  }
+                  className={`relative h-10 w-full rounded-[12px] text-[13px] flex items-center justify-center transition ${
                     isDisabled
-                      ? "text-[#D0CBC3] opacity-45 cursor-not-allowed"
+                      ? "text-[#B8B2A9] opacity-40 cursor-not-allowed"
                       : isSelected
-                      ? "bg-[#111111] text-white font-extrabold shadow-sm cursor-pointer"
+                      ? "bg-[#111111] text-white font-extrabold shadow-sm smooth-press cursor-pointer"
                       : isBlocked && isCurrentMonth
-                      ? "bg-red-50 text-red-700 font-extrabold hover:bg-red-100 cursor-pointer"
+                      ? "bg-red-50 text-red-700 font-extrabold hover:bg-red-100 smooth-press cursor-pointer"
                       : isToday
-                      ? "bg-[#EADCE0]/60 text-[#9D5C6D] font-extrabold underline cursor-pointer hover:bg-[#EADCE0]"
+                      ? "bg-[#EADCE0]/60 text-[#9D5C6D] font-extrabold underline smooth-press cursor-pointer hover:bg-[#EADCE0]"
                       : isCurrentMonth
-                      ? "text-[#111111] font-semibold hover:bg-[#EADCE0]/50 cursor-pointer"
-                      : "text-[#A8A29E] font-medium opacity-70 hover:bg-[#EFECE6] cursor-pointer"
+                      ? "text-[#111111] font-semibold hover:bg-[#EADCE0]/50 smooth-press cursor-pointer"
+                      : "text-[#A8A29E] font-medium opacity-70 hover:bg-[#EFECE6] smooth-press cursor-pointer"
                   }`}
                 >
                   <span>{day.getDate()}</span>

@@ -7,6 +7,7 @@ export interface BookingCacheConfig {
   logoUrl: string;
   minAdvanceHours: number;
   availableSlots: string[];
+  weeklySlots: Record<string, string[]>;
 }
 
 export interface BookingCacheService {
@@ -23,6 +24,7 @@ export interface BookingCacheService {
 export interface BookingCachePayload {
   config: BookingCacheConfig;
   services: BookingCacheService[];
+  fullDayBlockedDates: string[];
 }
 
 export interface BookingCacheData extends BookingCachePayload {
@@ -33,6 +35,7 @@ export interface BookingCacheData extends BookingCachePayload {
 export const BOOKING_CACHE_STORAGE_KEY = "lashgenda:booking-cache:v1";
 export const BOOKING_CACHE_VERSION = 1;
 const MAX_CACHED_IMAGE_URL_LENGTH = 120_000;
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function getDefaultStorage(): StorageLike | null {
   if (typeof window === "undefined") return null;
@@ -55,6 +58,50 @@ function sanitizeImageUrl(raw: unknown): string {
   return raw;
 }
 
+function sanitizeWeeklySlots(raw: unknown): Record<string, string[]> {
+  if (!isRecord(raw)) return {};
+  const result: Record<string, string[]> = {};
+  for (let day = 0; day < 7; day += 1) {
+    const key = String(day);
+    if (Object.prototype.hasOwnProperty.call(raw, key) && Array.isArray(raw[key])) {
+      result[key] = raw[key].filter(
+        (slot): slot is string => typeof slot === "string"
+      );
+    }
+  }
+  return result;
+}
+
+function sanitizeBlockedDates(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(
+      raw
+        .filter((d): d is string => typeof d === "string")
+        .map((d) => d.trim())
+        .filter((d) => ISO_DATE_PATTERN.test(d))
+    )
+  ).sort();
+}
+
+export function getClosedWeekdays(
+  weeklySlots?: Record<string, string[]> | null
+): number[] {
+  if (!weeklySlots || typeof weeklySlots !== "object") return [];
+  const closed: number[] = [];
+  for (let day = 0; day < 7; day += 1) {
+    const key = String(day);
+    if (
+      Object.prototype.hasOwnProperty.call(weeklySlots, key) &&
+      Array.isArray(weeklySlots[key]) &&
+      weeklySlots[key].length === 0
+    ) {
+      closed.push(day);
+    }
+  }
+  return closed;
+}
+
 function sanitizeConfig(raw: unknown): BookingCacheConfig | null {
   if (!isRecord(raw)) return null;
   if (typeof raw.studioName !== "string") return null;
@@ -75,6 +122,7 @@ function sanitizeConfig(raw: unknown): BookingCacheConfig | null {
           (slot): slot is string => typeof slot === "string"
         )
       : [],
+    weeklySlots: sanitizeWeeklySlots(raw.weeklySlots),
   };
 }
 
@@ -105,6 +153,7 @@ function sanitizeService(raw: unknown): BookingCacheService | null {
 export function normalizeBookingPayload(input: {
   config: unknown;
   services: unknown;
+  fullDayBlockedDates?: unknown;
 }): BookingCachePayload | null {
   const config = sanitizeConfig(input.config);
   if (!config || !Array.isArray(input.services)) return null;
@@ -116,7 +165,11 @@ export function normalizeBookingPayload(input: {
     services.push(clean);
   }
 
-  return { config, services };
+  return {
+    config,
+    services,
+    fullDayBlockedDates: sanitizeBlockedDates(input.fullDayBlockedDates),
+  };
 }
 
 export function isSameBookingData(
@@ -125,7 +178,9 @@ export function isSameBookingData(
 ): boolean {
   return (
     JSON.stringify(a.config) === JSON.stringify(b.config) &&
-    JSON.stringify(a.services) === JSON.stringify(b.services)
+    JSON.stringify(a.services) === JSON.stringify(b.services) &&
+    JSON.stringify(a.fullDayBlockedDates) ===
+      JSON.stringify(b.fullDayBlockedDates)
   );
 }
 
@@ -144,6 +199,7 @@ export function readBookingCache(
     const normalized = normalizeBookingPayload({
       config: parsed.config,
       services: parsed.services,
+      fullDayBlockedDates: parsed.fullDayBlockedDates,
     });
     if (!normalized) return null;
 
@@ -156,6 +212,7 @@ export function readBookingCache(
           : 0,
       config: normalized.config,
       services: normalized.services,
+      fullDayBlockedDates: normalized.fullDayBlockedDates,
     };
   } catch {
     return null;
@@ -163,7 +220,11 @@ export function readBookingCache(
 }
 
 export function writeBookingCache(
-  input: { config: unknown; services: unknown },
+  input: {
+    config: unknown;
+    services: unknown;
+    fullDayBlockedDates?: unknown;
+  },
   storage: StorageLike | null = getDefaultStorage(),
   now: number = Date.now()
 ): BookingCacheData | null {
@@ -175,6 +236,7 @@ export function writeBookingCache(
     updatedAt: now,
     config: normalized.config,
     services: normalized.services,
+    fullDayBlockedDates: normalized.fullDayBlockedDates,
   };
 
   if (!storage) return payload;

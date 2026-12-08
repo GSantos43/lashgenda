@@ -311,3 +311,119 @@ textarea.bg-\[\#FAF8F5\]:-webkit-autofill {
 .smooth-press:active {
   transform: scale(0.96);
 }
+
+/* ==================== LINKTREE FALLING GLOWS (LUXURY SPARKLE) ==================== */
+@keyframes linktreeGlowFall {
+  0% {
+    transform: translate3d(0, -34px, 0) scale(0.78);
+    opacity: 0;
+  }
+  8% {
+    opacity: var(--glow-opacity, 1);
+  }
+  50% {
+    transform: translate3d(var(--glow-drift, 20px), 52vh, 0) scale(1.12);
+    opacity: var(--glow-opacity, 1);
+  }
+  88% {
+    opacity: calc(var(--glow-opacity, 1) * 0.9);
+  }
+  100% {
+    transform: translate3d(calc(var(--glow-drift, 20px) * -0.5), 106vh, 0) scale(0.76);
+    opacity: 0;
+  }
+}
+
+@keyframes linktreeGlowTwinkle {
+  0%,
+  100% {
+    transform: scale(0.84) rotate(0deg);
+    opacity: 0.78;
+  }
+  50% {
+    transform: scale(1.26) rotate(22deg);
+    opacity: 1;
+  }
+}
+
+.linktree-glow {
+  position: absolute;
+  top: -34px;
+  border-radius: 9999px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: linktreeGlowFall var(--glow-duration, 11s) linear var(--glow-delay, 0s) infinite;
+}
+
+.linktree-glow-inner {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  will-change: transform, opacity;
+  animation: linktreeGlowTwinkle var(--glow-twinkle, 2.4s) ease-in-out var(--glow-twinkle-delay, 0s) infinite;
+}
+
+.linktree-glow-core {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 36%;
+  height: 36%;
+  transform: translate(-50%, -50%);
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    #ffffff 0%,
+    var(--glow-mid, #f2be62) 65%,
+    var(--glow-aura, rgba(196, 134, 42, 0.6)) 100%
+  );
+  box-shadow:
+    0 0 3px 1px rgba(255, 255, 255, 0.9),
+    0 0 7px 1.5px var(--glow-aura, rgba(196, 134, 42, 0.52));
+}
+
+.linktree-glow-star::before,
+.linktree-glow-star::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 9999px;
+}
+
+.linktree-glow-star::before {
+  width: 130%;
+  height: 1.25px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--glow-ray, rgba(196, 134, 42, 0.62)) 26%,
+    #ffffff 50%,
+    var(--glow-ray, rgba(196, 134, 42, 0.62)) 74%,
+    transparent 100%
+  );
+  box-shadow: 0 0 4px var(--glow-aura, rgba(196, 134, 42, 0.45));
+}
+
+.linktree-glow-star::after {
+  width: 1.25px;
+  height: 130%;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    var(--glow-ray, rgba(196, 134, 42, 0.62)) 26%,
+    #ffffff 50%,
+    var(--glow-ray, rgba(196, 134, 42, 0.62)) 74%,
+    transparent 100%
+  );
+  box-shadow: 0 0 4px var(--glow-aura, rgba(196, 134, 42, 0.45));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .linktree-glow {
+    display: none;
+  }
+}

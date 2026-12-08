@@ -45,6 +45,10 @@ import {
 import { DatePicker } from "@/components/DatePicker";
 import { AnimatedModal } from "@/components/AnimatedModal";
 import { ScrollArea } from "@/components/ScrollArea";
+import {
+  ImageCropModal,
+  type CropMaskShape,
+} from "@/components/ImageCropModal";
 import { PushNotificationsControl } from "@/components/PushNotificationsControl";
 import { useNavigationLoader } from "@/components/NavigationLoader";
 import {
@@ -462,6 +466,16 @@ export default function AdminDashboardPage() {
   const [editingService, setEditingService] = useState<ServiceItem | null>(
     null
   );
+  const [pendingCrop, setPendingCrop] = useState<{
+    target: "profile" | "service";
+    src: string;
+    isObjectUrl: boolean;
+    title: string;
+    subtitle: string;
+    shape: CropMaskShape;
+    outputSize: number;
+  } | null>(null);
+  const pendingCropObjectUrlRef = useRef<string | null>(null);
 
   // Linktree Button Form Modal State
   const [editingLink, setEditingLink] = useState<LinkItem | null>(null);
@@ -808,52 +822,98 @@ export default function AdminDashboardPage() {
     return weeklySlotsControllerRef.current;
   };
 
-  const readImageFileAsDataUrl = (file: File): Promise<string> => {
+  const revokePendingCropObjectUrl = () => {
+    if (pendingCropObjectUrlRef.current) {
+      URL.revokeObjectURL(pendingCropObjectUrlRef.current);
+      pendingCropObjectUrlRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      revokePendingCropObjectUrl();
+    };
+  }, []);
+
+  const closePendingCrop = () => {
+    revokePendingCropObjectUrl();
+    setPendingCrop(null);
+  };
+
+  const openCropForFile = (file: File, target: "profile" | "service") => {
     if (!file.type.startsWith("image/")) {
-      return Promise.reject(new Error("Selecione um arquivo de imagem válido."));
+      showToast("Selecione um arquivo de imagem válido.", "error");
+      return;
     }
 
     if (file.size > MAX_CATALOG_IMAGE_SIZE_BYTES) {
-      return Promise.reject(
-        new Error(`A imagem deve ter no máximo ${MAX_CATALOG_IMAGE_SIZE_LABEL}.`)
+      showToast(
+        `A imagem deve ter no máximo ${MAX_CATALOG_IMAGE_SIZE_LABEL}.`,
+        "error"
       );
+      return;
     }
 
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error("Falha ao ler imagem"));
-      reader.onload = () => {
-        const rawDataUrl = String(reader.result || "");
-        const img = new Image();
-        img.onerror = () =>
-          reject(new Error("Não foi possível processar esta imagem."));
-        img.onload = () => {
-          const maxDim = 900;
-          let { width, height } = img;
-          if (width > maxDim || height > maxDim) {
-            if (width > height) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            } else {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
-          const canvas = document.createElement("canvas");
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext("2d");
-          if (!ctx) {
-            reject(new Error("Não foi possível processar esta imagem."));
-            return;
-          }
-          ctx.drawImage(img, 0, 0, width, height);
-          resolve(canvas.toDataURL("image/jpeg", 0.85));
-        };
-        img.src = rawDataUrl;
-      };
-      reader.readAsDataURL(file);
+    revokePendingCropObjectUrl();
+    const objectUrl = URL.createObjectURL(file);
+    pendingCropObjectUrlRef.current = objectUrl;
+
+    setPendingCrop({
+      target,
+      src: objectUrl,
+      isObjectUrl: true,
+      title:
+        target === "profile"
+          ? "Recortar Foto de Perfil"
+          : "Recortar Foto do Procedimento",
+      subtitle:
+        target === "profile"
+          ? "Ajuste o enquadramento circular antes de salvar"
+          : "Ajuste o enquadramento da foto antes de salvar",
+      shape: target === "profile" ? "circle" : "rounded",
+      outputSize: target === "profile" ? 600 : 800,
     });
+  };
+
+  const canRecropExistingUrl = (url?: string | null): boolean => {
+    if (!url) return false;
+    return url.startsWith("data:image/") || url.startsWith("/");
+  };
+
+  const openCropForExistingUrl = (
+    url: string,
+    target: "profile" | "service"
+  ) => {
+    revokePendingCropObjectUrl();
+    setPendingCrop({
+      target,
+      src: url,
+      isObjectUrl: false,
+      title:
+        target === "profile"
+          ? "Recortar Foto de Perfil"
+          : "Recortar Foto do Procedimento",
+      subtitle:
+        target === "profile"
+          ? "Ajuste o enquadramento circular antes de salvar"
+          : "Ajuste o enquadramento da foto antes de salvar",
+      shape: target === "profile" ? "circle" : "rounded",
+      outputSize: target === "profile" ? 600 : 800,
+    });
+  };
+
+  const handleConfirmCrop = (croppedDataUrl: string) => {
+    if (!pendingCrop) return;
+    if (pendingCrop.target === "profile") {
+      setConfig((prev) =>
+        prev ? { ...prev, logoUrl: croppedDataUrl } : prev
+      );
+    } else {
+      setEditingService((prev) =>
+        prev ? { ...prev, imageUrl: croppedDataUrl } : prev
+      );
+    }
+    closePendingCrop();
   };
 
   const loadAdminData = async (deferAuthSwitch = false) => {
@@ -3654,9 +3714,9 @@ export default function AdminDashboardPage() {
                       { replace: true }
                     )
                   }
-                  className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#141519] hover:bg-zinc-800 text-white text-[11px] font-bold shadow-2xs smooth-press cursor-pointer"
+                  className="mt-3 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-[#141519] hover:bg-zinc-800 text-white text-[13px] font-bold shadow-sm smooth-press cursor-pointer"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5 stroke-[2.5]" />
+                  <ChevronLeft className="w-4 h-4 stroke-[2.5]" />
                   <span>Voltar para hoje</span>
                 </button>
               )}
@@ -5355,29 +5415,41 @@ export default function AdminDashboardPage() {
                           />
                         </div>
                         <div className="flex-1 min-w-0">
-                          <label className="inline-flex items-center justify-center px-3.5 py-2 rounded-xl bg-[#141519] hover:bg-zinc-800 text-white text-xs font-bold smooth-press cursor-pointer">
-                            <span>Escolher Foto</span>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              className="hidden"
-                              onChange={async (e) => {
-                                const file = e.target.files?.[0];
-                                if (!file) return;
-                                try {
-                                  const dataUrl =
-                                    await readImageFileAsDataUrl(file);
-                                  setConfig({ ...config, logoUrl: dataUrl });
-                                } catch {
-                                  showToast("Não foi possível carregar a foto.");
-                                } finally {
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="inline-flex items-center justify-center px-3.5 py-2 rounded-xl bg-[#141519] hover:bg-zinc-800 text-white text-xs font-bold smooth-press cursor-pointer">
+                              <span>Escolher Foto</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  if (file) {
+                                    openCropForFile(file, "profile");
+                                  }
                                   e.target.value = "";
+                                }}
+                              />
+                            </label>
+                            {canRecropExistingUrl(
+                              config.logoUrl || "/isa.png"
+                            ) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCropForExistingUrl(
+                                    config.logoUrl || "/isa.png",
+                                    "profile"
+                                  )
                                 }
-                              }}
-                            />
-                          </label>
+                                className="inline-flex items-center justify-center px-3 py-2 rounded-xl bg-white border border-[#E5E0D8] hover:bg-[#F3EFEA] text-[#111111] text-xs font-bold smooth-press cursor-pointer"
+                              >
+                                Recortar
+                              </button>
+                            )}
+                          </div>
                           <p className="text-[10px] text-[#78716C] mt-1 truncate">
-                            Selecione uma imagem do seu dispositivo
+                            Selecione uma imagem para recortar antes de salvar
                           </p>
                         </div>
                       </div>
@@ -6354,35 +6426,39 @@ export default function AdminDashboardPage() {
                     )}
                   </div>
                   <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
-                    <label className="inline-flex min-h-10 items-center justify-center rounded-xl bg-[#141519] px-3.5 py-2 text-xs font-bold text-white hover:bg-zinc-800 smooth-press cursor-pointer">
-                      <span>Escolher Foto</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={async (e) => {
-                          const file = e.target.files?.[0];
-                          if (!file) return;
-                          try {
-                            const dataUrl = await readImageFileAsDataUrl(file);
-                            setEditingService({
-                              ...editingService,
-                              imageUrl: dataUrl,
-                            });
-                          } catch (error) {
-                            showToast(
-                              error instanceof Error
-                                ? error.message
-                                : "Não foi possível carregar a foto."
-                            );
-                          } finally {
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex min-h-10 items-center justify-center rounded-xl bg-[#141519] px-3.5 py-2 text-xs font-bold text-white hover:bg-zinc-800 smooth-press cursor-pointer">
+                        <span>Escolher Foto</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) {
+                              openCropForFile(file, "service");
+                            }
                             e.target.value = "";
+                          }}
+                        />
+                      </label>
+                      {canRecropExistingUrl(editingService.imageUrl) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openCropForExistingUrl(
+                              editingService.imageUrl,
+                              "service"
+                            )
                           }
-                        }}
-                      />
-                    </label>
+                          className="inline-flex min-h-10 items-center justify-center rounded-xl bg-white border border-[#E5E0D8] px-3 py-2 text-xs font-bold text-[#111111] hover:bg-[#F3EFEA] smooth-press cursor-pointer"
+                        >
+                          Recortar
+                        </button>
+                      )}
+                    </div>
                     <p className="text-[10px] leading-tight text-[#78716C]">
-                      Galeria do dispositivo · até{" "}
+                      Galeria do dispositivo com recorte · até{" "}
                       {MAX_CATALOG_IMAGE_SIZE_LABEL}
                     </p>
                   </div>
@@ -7618,6 +7694,17 @@ export default function AdminDashboardPage() {
           </button>
         </div>
       </AnimatedModal>
+
+      <ImageCropModal
+        open={Boolean(pendingCrop)}
+        imageSrc={pendingCrop?.src ?? null}
+        title={pendingCrop?.title}
+        subtitle={pendingCrop?.subtitle}
+        shape={pendingCrop?.shape}
+        outputSize={pendingCrop?.outputSize}
+        onCancel={closePendingCrop}
+        onConfirm={handleConfirmCrop}
+      />
     </div>
   );
 }

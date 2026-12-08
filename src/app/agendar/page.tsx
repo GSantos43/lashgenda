@@ -38,6 +38,7 @@ import {
   hasAppointmentEditChanges,
 } from "@/lib/appointment-edit";
 import {
+  getClosedWeekdays,
   isSameBookingData,
   normalizeBookingPayload,
   readBookingCache,
@@ -363,6 +364,7 @@ function AgendarContent() {
   const hasUserPickedServiceRef = useRef(false);
   const [config, setConfig] = useState<StudioConfig | null>(null);
   const [services, setServices] = useState<ServiceItem[]>([]);
+  const [fullDayBlockedDates, setFullDayBlockedDates] = useState<string[]>([]);
 
   // Form states
   const [selectedServiceId, setSelectedServiceId] = useState<string>("");
@@ -561,6 +563,7 @@ function AgendarContent() {
       hadCachedServices = cachedBooking.services.length > 0;
       setConfig(cachedBooking.config);
       setServices(cachedBooking.services);
+      setFullDayBlockedDates(cachedBooking.fullDayBlockedDates);
       if (hadCachedServices) {
         setLoadingServices(false);
       }
@@ -581,6 +584,7 @@ function AgendarContent() {
           logoUrl: cachedHome.config.logoUrl,
           minAdvanceHours: 1,
           availableSlots: [],
+          weeklySlots: {},
         });
       }
     }
@@ -608,19 +612,25 @@ function AgendarContent() {
         const normalized = normalizeBookingPayload({
           config: data.config,
           services: data.services,
+          fullDayBlockedDates: data.fullDayBlockedDates,
         });
 
         if (normalized) {
           const changed =
             !cachedBooking ||
             !isSameBookingData(
-              { config: cachedBooking.config, services: cachedBooking.services },
+              {
+                config: cachedBooking.config,
+                services: cachedBooking.services,
+                fullDayBlockedDates: cachedBooking.fullDayBlockedDates,
+              },
               normalized
             );
 
           if (changed) {
             setConfig(normalized.config);
             setServices(normalized.services);
+            setFullDayBlockedDates(normalized.fullDayBlockedDates);
           }
           writeBookingCache(normalized);
 
@@ -1059,6 +1069,7 @@ function AgendarContent() {
   };
 
   const isServicesPending = loadingServices && services.length === 0;
+  const closedWeekdays = getClosedWeekdays(config?.weeklySlots);
 
   return (
     <div
@@ -1495,6 +1506,8 @@ function AgendarContent() {
                   title="Selecione o dia"
                   value={selectedDate}
                   minDate={todayMinDate}
+                  disabledDates={fullDayBlockedDates}
+                  disabledWeekdays={closedWeekdays}
                   label={
                     selectedDate
                       ? formatLongDateChip(selectedDate)
@@ -2370,6 +2383,14 @@ function AgendarContent() {
             title="Escolher data"
             value={editDate}
             minDate={todayMinDate}
+            disabledDates={
+              editingAppointment
+                ? fullDayBlockedDates.filter(
+                    (d) => d !== editingAppointment.date
+                  )
+                : fullDayBlockedDates
+            }
+            disabledWeekdays={closedWeekdays}
             onChange={(date) => {
               if (date !== editDate) {
                 setEditDate(date);
