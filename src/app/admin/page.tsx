@@ -44,6 +44,7 @@ import {
   Database,
 } from "lucide-react";
 import { DatePicker } from "@/components/DatePicker";
+import { AdminAvailableSlotsTab } from "@/components/AdminAvailableSlotsTab";
 import { AnimatedModal } from "@/components/AnimatedModal";
 import { ScrollArea } from "@/components/ScrollArea";
 import {
@@ -393,10 +394,10 @@ export default function AdminDashboardPage() {
     "linktree" | "financeiro" | "clientes"
   >("linktree");
 
-  // Sub-tab inside Agenda ("agenda" | "configuracoes") and selected month (YYYY-MM)
-  const [agendaSubTab, setAgendaSubTab] = useState<"agenda" | "configuracoes">(
-    "agenda"
-  );
+  // Sub-tab inside Agenda ("agenda" | "horarios" | "configuracoes") and selected month (YYYY-MM)
+  const [agendaSubTab, setAgendaSubTab] = useState<
+    "agenda" | "horarios" | "configuracoes"
+  >("agenda");
   const [agendaMonthYear, setAgendaMonthYear] = useState<string>("");
   const [onlyScheduledDays, setOnlyScheduledDays] = useState<boolean>(false);
   const [agendaSearchOpen, setAgendaSearchOpen] = useState<boolean>(false);
@@ -4496,6 +4497,8 @@ export default function AdminDashboardPage() {
               <h2 className="text-[20px] font-extrabold text-[#111111]">
                 {agendaSubTab === "agenda"
                   ? "Agenda do Mês"
+                  : agendaSubTab === "horarios"
+                  ? "Horários Disponíveis"
                   : "Ajustar Horários & Folgas"}
               </h2>
 
@@ -4566,13 +4569,14 @@ export default function AdminDashboardPage() {
               )}
             </div>
 
-            {/* Q-Tab Selector: Agenda / Configurações */}
+            {/* Q-Tab Selector: Agenda / Horários / Configurações */}
             <div
-              className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[#F4F1EC] animate-card"
+              className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-[#F4F1EC] animate-card"
               style={{ animationDelay: "40ms" }}
             >
               {[
                 { id: "agenda", label: "Agenda" },
+                { id: "horarios", label: "Horários" },
                 { id: "configuracoes", label: "Configurações" },
               ].map((tab) => (
                 <button
@@ -4581,10 +4585,10 @@ export default function AdminDashboardPage() {
                   onClick={() =>
                     navigateAdminView({
                       bottomTab: "agenda",
-                      agendaSubTab: tab.id as "agenda" | "configuracoes",
+                      agendaSubTab: tab.id as AdminAgendaSubTab,
                     })
                   }
-                  className={`py-2.5 px-3 rounded-xl text-xs font-bold smooth-press cursor-pointer ${
+                  className={`py-2.5 px-2 rounded-xl text-xs font-bold smooth-press cursor-pointer ${
                     agendaSubTab === tab.id
                       ? "bg-[#141519] text-white shadow-xs"
                       : "text-[#78716C] hover:text-[#111111]"
@@ -5040,6 +5044,39 @@ export default function AdminDashboardPage() {
                   </div>
                 );
               })()
+            ) : agendaSubTab === "horarios" ? (
+              <AdminAvailableSlotsTab
+                todayStr={todayStr}
+                initialMonthYear={agendaMonthYear}
+                initialDate={agendaDate}
+                defaultSlots={config.availableSlots}
+                weeklySlots={config.weeklySlots}
+                minAdvanceHours={config.minAdvanceHours}
+                appointments={appointments}
+                blocks={blocks}
+                onSelectSlotToBook={(date, time) => {
+                  setManualAppt((prev) => ({
+                    ...prev,
+                    date,
+                    time,
+                    serviceId: "",
+                  }));
+                  setShowManualModal(true);
+                }}
+                onOpenDayInHome={(date) => {
+                  navigateAdminView({
+                    bottomTab: "inicio",
+                    agendaDate: date,
+                  });
+                }}
+                onOpenScheduleSettings={() =>
+                  navigateAdminView({
+                    bottomTab: "agenda",
+                    agendaSubTab: "configuracoes",
+                  })
+                }
+                onShowToast={showToast}
+              />
             ) : (
               <div key="sub-agenda-config" className="space-y-6">
                 {/* Grade de Horários */}
