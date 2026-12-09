@@ -46,6 +46,15 @@ import {
   type GeoapifyAddressSuggestion,
   type GeoapifyVerifiedAddressBase,
 } from "@/lib/geoapify-address";
+import {
+  calculateTotalWithRemoval,
+  hasRemovalAddon,
+  isRemovalServiceName,
+  resolveRemovalAddon,
+  roundCurrency,
+  stripRemovalSuffix,
+} from "@/lib/removal-addon";
+import { readAdminCache, writeAdminCache } from "@/lib/admin-cache";
 
 interface ServiceItem {
   id: number;
@@ -179,6 +188,7 @@ function AtendimentoDetailContent() {
   });
   const [editError, setEditError] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [editIncludeRemoval, setEditIncludeRemoval] = useState(false);
   const [editAddressStreetQuery, setEditAddressStreetQuery] = useState("");
   const [editAddressNumber, setEditAddressNumber] = useState("");
   const [editAddressComplement, setEditAddressComplement] = useState("");
@@ -436,28 +446,28 @@ function AtendimentoDetailContent() {
       const data = await res.json();
       if (res.ok) {
         const nextCancelReason = newStatus === "cancelado" ? cancelReason : "";
+        const updatedPatch = {
+          status: newStatus,
+          cancelReason: nextCancelReason,
+          canceledBy: newStatus === "cancelado" ? "profissional" : "",
+        };
         setAppointment((prev) =>
-          prev
-            ? {
-                ...prev,
-                status: newStatus,
-                cancelReason: nextCancelReason,
-                canceledBy: newStatus === "cancelado" ? "profissional" : "",
-              }
-            : null
+          prev ? { ...prev, ...updatedPatch } : null
         );
         setAllAppointments((prev) =>
           prev.map((item) =>
-            item.id === appointment.id
-              ? {
-                  ...item,
-                  status: newStatus,
-                  cancelReason: nextCancelReason,
-                  canceledBy: newStatus === "cancelado" ? "profissional" : "",
-                }
-              : item
+            item.id === appointment.id ? { ...item, ...updatedPatch } : item
           )
         );
+        const cachedAdmin = readAdminCache();
+        if (cachedAdmin) {
+          writeAdminCache({
+            ...cachedAdmin,
+            appointments: cachedAdmin.appointments.map((item) =>
+              item.id === appointment.id ? { ...item, ...updatedPatch } : item
+            ),
+          });
+        }
         setConfirmCancelModal(false);
         showToast(data.message || "Status atualizado!");
       } else {
@@ -497,6 +507,7 @@ function AtendimentoDetailContent() {
       clientAddress: appointment.clientAddress || "",
       clientNotes: appointment.clientNotes || "",
     });
+    setEditIncludeRemoval(hasRemovalAddon(appointment.serviceName));
     setEditError("");
     setEditModalOpen(true);
   };
@@ -607,9 +618,24 @@ function AtendimentoDetailContent() {
       .map((item) => normalizeAppointmentTime(item.time) || item.time)
   );
 
+  const removalAddon = resolveRemovalAddon(services);
+  const selectedAdminEditService = services.find(
+    (s) => String(s.id) === String(editForm.serviceId)
+  );
+  const adminEditBaseServiceName = selectedAdminEditService
+    ? selectedAdminEditService.name
+    : stripRemovalSuffix(appointment?.serviceName);
+  const isAdminEditServiceRemoval = isRemovalServiceName(
+    adminEditBaseServiceName
+  );
+  const effectiveAdminEditIncludeRemoval =
+    editIncludeRemoval && !isAdminEditServiceRemoval;
+
   const hasEditChanges = Boolean(
     appointment &&
       (String(appointment.serviceId ?? "") !== editForm.serviceId ||
+        effectiveAdminEditIncludeRemoval !==
+          hasRemovalAddon(appointment.serviceName) ||
         (parsedEditPrice !== null &&
           Math.abs(parsedEditPrice - appointment.price) > 0.001) ||
         editForm.date !== appointment.date ||
@@ -653,6 +679,7 @@ function AtendimentoDetailContent() {
           clientPhone: editForm.clientPhone,
           clientAddress: formattedEditAddress,
           clientNotes: editForm.clientNotes,
+          includeRemoval: effectiveAdminEditIncludeRemoval,
         }),
       });
       const data = await res.json();
@@ -669,6 +696,15 @@ function AtendimentoDetailContent() {
             item.id === data.appointment.id ? data.appointment : item
           )
         );
+        const cachedAdmin = readAdminCache();
+        if (cachedAdmin) {
+          writeAdminCache({
+            ...cachedAdmin,
+            appointments: cachedAdmin.appointments.map((item) =>
+              item.id === data.appointment.id ? data.appointment : item
+            ),
+          });
+        }
       }
       setEditModalOpen(false);
       showToast(data.message || "Agendamento atualizado com sucesso!");
@@ -1201,12 +1237,29 @@ function AtendimentoDetailContent() {
               onChange={(e) => {
                 const nextId = e.target.value;
                 const found = services.find((s) => String(s.id) === nextId);
+                const nextRemoval =
+                  found && isRemovalServiceName(found.name)
+                    ? false
+                    : editIncludeRemoval;
+                if (found && isRemovalServiceName(found.name)) {
+                  setEditIncludeRemoval(false);
+                }
                 setEditForm((prev) => ({
                   ...prev,
                   serviceId: nextId,
-                  price: found
-                    ? String(found.price)
-                    : String(appointment.price ?? 0),
+                  price:
+                    nextId === String(appointment.serviceId ?? "")
+                      ? String(appointment.price ?? 0)
+                      : found
+                      ? String(
+                          calculateTotalWithRemoval(
+                            found.price,
+                            nextRemoval,
+                            removalAddon.price,
+                            found.name
+                          )
+                        )
+                      : String(appointment.price ?? 0),
                 }));
                 setEditError("");
               }}
@@ -1214,7 +1267,7 @@ function AtendimentoDetailContent() {
             >
               {!services.some((s) => s.id === appointment.serviceId) && (
                 <option value="">
-                  {appointment.serviceName} — {formatBRL(appointment.price)}{" "}
+                  {stripRemovalSuffix(appointment.serviceName)} — {formatBRL(appointment.price)}{" "}
                   (atual)
                 </option>
               )}
@@ -1229,6 +1282,70 @@ function AtendimentoDetailContent() {
                 ))}
             </select>
           </div>
+
+          {!isAdminEditServiceRemoval && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={effectiveAdminEditIncludeRemoval}
+              disabled={savingEdit}
+              onClick={() => {
+                const nextRemoval = !effectiveAdminEditIncludeRemoval;
+                setEditIncludeRemoval(nextRemoval);
+                setEditForm((prev) => {
+                  const currentNumeric = Number(
+                    prev.price.trim().replace(",", ".")
+                  );
+                  const baseVal = Number.isFinite(currentNumeric)
+                    ? currentNumeric
+                    : selectedAdminEditService?.price ?? appointment.price ?? 0;
+                  const nextPrice = nextRemoval
+                    ? roundCurrency(baseVal + removalAddon.price)
+                    : Math.max(0, roundCurrency(baseVal - removalAddon.price));
+                  return {
+                    ...prev,
+                    price: String(nextPrice),
+                  };
+                });
+                setEditError("");
+              }}
+              className={`w-full px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                effectiveAdminEditIncludeRemoval
+                  ? "bg-[#FAF4F6] border-[#D8B8C2]"
+                  : "bg-[#FAF8F5] border-[#E5E0D8]"
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-extrabold text-[#111111]">
+                    Adicionar {removalAddon.name}
+                  </span>
+                  <span className="text-[11px] font-bold text-[#574147]">
+                    (+ {formatBRL(removalAddon.price)})
+                  </span>
+                </div>
+                <p className="text-[10px] font-medium text-[#78716C] mt-0.5">
+                  Soma automaticamente no valor total
+                </p>
+              </div>
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  effectiveAdminEditIncludeRemoval
+                    ? "bg-[#141519]"
+                    : "bg-[#D8D1C7]"
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                    effectiveAdminEditIncludeRemoval
+                      ? "translate-x-[18px]"
+                      : "translate-x-[3px]"
+                  }`}
+                />
+              </span>
+            </button>
+          )}
 
           <div>
             <label

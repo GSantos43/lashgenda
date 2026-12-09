@@ -46,6 +46,17 @@ import {
   type BookingCacheConfig,
 } from "@/lib/booking-cache";
 import { readHomeCache } from "@/lib/home-cache";
+import {
+  DEFAULT_REMOVAL_LABEL,
+  DEFAULT_REMOVAL_PRICE,
+  calculateTotalWithRemoval,
+  formatServiceNameWithRemoval,
+  hasRemovalAddon,
+  isRemovalServiceName,
+  roundCurrency,
+  stripRemovalSuffix,
+  type RemovalAddonInfo,
+} from "@/lib/removal-addon";
 
 type StudioConfig = BookingCacheConfig;
 
@@ -324,6 +335,7 @@ function AgendarContent() {
     setShowReviewModal(false);
     setBookingError("");
     setSelectedServiceId(searchParams.get("serviceId") || "");
+    setIncludeRemoval(false);
     setSelectedDate("");
     setSelectedTime("");
     setSlots([]);
@@ -365,9 +377,15 @@ function AgendarContent() {
   const [config, setConfig] = useState<StudioConfig | null>(null);
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [fullDayBlockedDates, setFullDayBlockedDates] = useState<string[]>([]);
+  const [removalAddon, setRemovalAddon] = useState<RemovalAddonInfo>({
+    serviceId: null,
+    name: DEFAULT_REMOVAL_LABEL,
+    price: DEFAULT_REMOVAL_PRICE,
+  });
 
   // Form states
   const [selectedServiceId, setSelectedServiceId] = useState<string>("");
+  const [includeRemoval, setIncludeRemoval] = useState<boolean>(false);
   const [showServicePicker, setShowServicePicker] = useState<boolean>(false);
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [todayMinDate, setTodayMinDate] = useState<string>("");
@@ -430,10 +448,14 @@ function AgendarContent() {
   const [lookupError, setLookupError] = useState<string>("");
   const [lookupFeedback, setLookupFeedback] = useState<string>("");
   const [cancelingId, setCancelingId] = useState<number | null>(null);
+  const [togglingLookupRemovalId, setTogglingLookupRemovalId] = useState<
+    number | null
+  >(null);
   const [confirmCancelClientAppt, setConfirmCancelClientAppt] =
     useState<ClientAppointment | null>(null);
   const [editingAppointment, setEditingAppointment] = useState<ClientAppointment | null>(null);
   const [editServiceId, setEditServiceId] = useState("");
+  const [editIncludeRemoval, setEditIncludeRemoval] = useState(false);
   const [editDate, setEditDate] = useState("");
   const [editTime, setEditTime] = useState("");
   const [editSlots, setEditSlots] = useState<SlotItem[]>([]);
@@ -472,6 +494,34 @@ function AgendarContent() {
   const selectedEditService = services.find(
     (srv) => String(srv.id) === String(editServiceId)
   );
+  const editBaseServiceName = selectedEditService
+    ? selectedEditService.name
+    : stripRemovalSuffix(editingAppointment?.serviceName);
+  const isEditServiceRemoval = isRemovalServiceName(editBaseServiceName);
+  const effectiveEditIncludeRemoval =
+    editIncludeRemoval && !isEditServiceRemoval;
+
+  const editPreviewTotalPrice = (() => {
+    if (!editingAppointment) return null;
+    if (selectedEditService) {
+      return calculateTotalWithRemoval(
+        selectedEditService.price,
+        effectiveEditIncludeRemoval,
+        removalAddon.price,
+        selectedEditService.name
+      );
+    }
+    const prevHadRemoval = hasRemovalAddon(editingAppointment.serviceName);
+    const inferredBase = prevHadRemoval
+      ? Math.max(0, roundCurrency(editingAppointment.price - removalAddon.price))
+      : editingAppointment.price;
+    return calculateTotalWithRemoval(
+      inferredBase,
+      effectiveEditIncludeRemoval,
+      removalAddon.price,
+      editBaseServiceName
+    );
+  })();
 
   const canSaveEdit = Boolean(
     editingAppointment &&
@@ -482,6 +532,7 @@ function AgendarContent() {
         editDate,
         editTime,
         editServiceId,
+        editIncludeRemoval: effectiveEditIncludeRemoval,
       })
   );
 
@@ -491,6 +542,7 @@ function AgendarContent() {
       : undefined;
     setEditingAppointment(item);
     setEditServiceId(matchedService ? String(matchedService.id) : "");
+    setEditIncludeRemoval(hasRemovalAddon(item.serviceName));
     setEditDate(item.date);
     setEditTime(item.time);
     setEditError("");
@@ -510,11 +562,13 @@ function AgendarContent() {
         date: string;
         time: string;
         serviceId?: number;
+        includeRemoval: boolean;
       } = {
         id: editingAppointment.id,
         clientPhone: editingAppointment.clientPhone || lookupPhone,
         date: editDate,
         time: editTime,
+        includeRemoval: effectiveEditIncludeRemoval,
       };
       if (editServiceId) {
         payload.serviceId = Number(editServiceId);
@@ -546,6 +600,92 @@ function AgendarContent() {
     }
   };
 
+  const handleToggleLookupRemoval = async (item: ClientAppointment) => {
+    const baseName = stripRemovalSuffix(item.serviceName);
+    if (isRemovalServiceName(baseName) || togglingLookupRemovalId !== null) {
+      return;
+    }
+
+    const currentHasRemoval = hasRemovalAddon(item.serviceName);
+    const nextIncludeRemoval = !currentHasRemoval;
+    const optimisticPrice = nextIncludeRemoval
+      ? roundCurrency(item.price + removalAddon.price)
+      : Math.max(0, roundCurrency(item.price - removalAddon.price));
+    const optimisticItem: ClientAppointment = {
+      ...item,
+      serviceName: formatServiceNameWithRemoval(baseName, nextIncludeRemoval),
+      price: optimisticPrice,
+    };
+
+    setTogglingLookupRemovalId(item.id);
+    setLookupError("");
+    setLookupFeedback("");
+    setLookupResults(
+      (prev) =>
+        prev?.map((entry) => (entry.id === item.id ? optimisticItem : entry)) ||
+        []
+    );
+
+    try {
+      const payload: {
+        id: number;
+        clientPhone: string;
+        date: string;
+        time: string;
+        serviceId?: number;
+        includeRemoval: boolean;
+      } = {
+        id: item.id,
+        clientPhone: item.clientPhone || lookupPhone,
+        date: item.date,
+        time: item.time,
+        includeRemoval: nextIncludeRemoval,
+      };
+      if (item.serviceId) {
+        payload.serviceId = item.serviceId;
+      }
+
+      const res = await fetch("/api/appointments", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setLookupResults(
+          (prev) =>
+            prev?.map((entry) => (entry.id === item.id ? item : entry)) || []
+        );
+        setLookupError(
+          data.error || "Não foi possível atualizar a opção de remoção."
+        );
+        return;
+      }
+
+      if (data.appointment) {
+        setLookupResults(
+          (prev) =>
+            prev?.map((entry) =>
+              entry.id === item.id ? data.appointment : entry
+            ) || []
+        );
+      }
+      setLookupFeedback(
+        nextIncludeRemoval
+          ? `${removalAddon.name} adicionada ao seu agendamento!`
+          : `${removalAddon.name} removida do seu agendamento!`
+      );
+    } catch {
+      setLookupResults(
+        (prev) =>
+          prev?.map((entry) => (entry.id === item.id ? item : entry)) || []
+      );
+      setLookupError("Erro de conexão ao atualizar a remoção. Tente novamente.");
+    } finally {
+      setTogglingLookupRemovalId(null);
+    }
+  };
+
   // Load initial studio & services data progressively (cache-first + lean background revalidation)
   useEffect(() => {
     const today = getTodayBrazil();
@@ -564,6 +704,7 @@ function AgendarContent() {
       setConfig(cachedBooking.config);
       setServices(cachedBooking.services);
       setFullDayBlockedDates(cachedBooking.fullDayBlockedDates);
+      setRemovalAddon(cachedBooking.removalAddon);
       if (hadCachedServices) {
         setLoadingServices(false);
       }
@@ -609,11 +750,15 @@ function AgendarContent() {
           throw new Error(data?.error || "Erro ao carregar procedimentos.");
         }
 
-        const normalized = normalizeBookingPayload({
-          config: data.config,
-          services: data.services,
-          fullDayBlockedDates: data.fullDayBlockedDates,
-        });
+        const normalized = normalizeBookingPayload(
+          {
+            config: data.config,
+            services: data.services,
+            fullDayBlockedDates: data.fullDayBlockedDates,
+            removalAddon: data.removalAddon,
+          },
+          { preserveLargeDataImages: true }
+        );
 
         if (normalized) {
           const changed =
@@ -623,6 +768,7 @@ function AgendarContent() {
                 config: cachedBooking.config,
                 services: cachedBooking.services,
                 fullDayBlockedDates: cachedBooking.fullDayBlockedDates,
+                removalAddon: cachedBooking.removalAddon,
               },
               normalized
             );
@@ -631,6 +777,7 @@ function AgendarContent() {
             setConfig(normalized.config);
             setServices(normalized.services);
             setFullDayBlockedDates(normalized.fullDayBlockedDates);
+            setRemovalAddon(normalized.removalAddon);
           }
           writeBookingCache(normalized);
 
@@ -732,6 +879,16 @@ function AgendarContent() {
   const selectedService = services.find(
     (s) => String(s.id) === String(selectedServiceId)
   );
+  const isSelectedServiceRemoval = isRemovalServiceName(selectedService?.name);
+  const effectiveIncludeRemoval = includeRemoval && !isSelectedServiceRemoval;
+  const bookingTotalPrice = selectedService
+    ? calculateTotalWithRemoval(
+        selectedService.price,
+        effectiveIncludeRemoval,
+        removalAddon.price,
+        selectedService.name
+      )
+    : 0;
 
   const formatBRL = (val: number) =>
     new Intl.NumberFormat("pt-BR", {
@@ -932,6 +1089,7 @@ function AgendarContent() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           serviceId: Number(selectedServiceId),
+          includeRemoval: effectiveIncludeRemoval,
           date: selectedDate,
           time: selectedTime,
           clientName: clientName.trim(),
@@ -1421,14 +1579,16 @@ function AgendarContent() {
                       }`}
                     >
                       {selectedService ? (
-                        <img
-                          src={
-                            selectedService.imageUrl ||
-                            "https://images.unsplash.com/photo-1508214751196-bcfd4ca60f91?w=400&auto=format&fit=crop&q=80"
-                          }
-                          alt={selectedService.name || "Procedimento"}
-                          className="w-full h-full object-cover"
-                        />
+                        selectedService.imageUrl ? (
+                          <img
+                            src={selectedService.imageUrl}
+                            alt={selectedService.name || "Procedimento"}
+                            decoding="async"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Sparkles className="w-5 h-5 text-[#574147]/70" />
+                        )
                       ) : (
                         <Sparkles className="w-5 h-5 text-[#574147]/70" />
                       )}
@@ -1448,9 +1608,16 @@ function AgendarContent() {
                             : "Escolha o procedimento")}
                       </h2>
                       {selectedService ? (
-                        <p className="text-[13px] font-semibold text-[#3F3A3C]">
-                          {formatBRL(selectedService.price)}
-                        </p>
+                        <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                          <p className="text-[13px] font-bold text-[#111111]">
+                            {formatBRL(bookingTotalPrice)}
+                          </p>
+                          {effectiveIncludeRemoval && (
+                            <span className="inline-flex items-center rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-bold text-[#574147]">
+                              + {removalAddon.name}
+                            </span>
+                          )}
+                        </div>
                       ) : servicesLoadError && services.length === 0 ? (
                         <p className="text-[11px] font-semibold text-[#7D6B70] truncate">
                           {servicesLoadError}
@@ -1479,6 +1646,58 @@ function AgendarContent() {
                     )}
                   </button>
                 </div>
+
+                {/* TOGGLE DE REMOÇÃO */}
+                {!isSelectedServiceRemoval && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={effectiveIncludeRemoval}
+                    onClick={() => setIncludeRemoval((prev) => !prev)}
+                    className={`w-full px-4 py-3.5 rounded-[20px] border flex items-center justify-between gap-3 text-left transition-colors smooth-press cursor-pointer ${
+                      effectiveIncludeRemoval
+                        ? "bg-[#FAF4F6] border-[#D8B8C2] shadow-[0_2px_10px_rgba(0,0,0,0.03)]"
+                        : "bg-white border-[#ECE7DF] hover:bg-[#FAF8F5] shadow-[0_2px_10px_rgba(0,0,0,0.02)]"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13px] font-extrabold text-[#111111]">
+                          Adicionar {removalAddon.name}
+                        </span>
+                        <span
+                          className={`text-[11px] font-extrabold px-2 py-0.5 rounded-full ${
+                            effectiveIncludeRemoval
+                              ? "bg-[#141519] text-white"
+                              : "bg-[#F3EFEA] text-[#574147]"
+                          }`}
+                        >
+                          + {formatBRL(removalAddon.price)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] font-medium text-[#78716C] mt-0.5">
+                        Retirada de extensão anterior antes do procedimento
+                      </p>
+                    </div>
+
+                    <span
+                      aria-hidden="true"
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ${
+                        effectiveIncludeRemoval
+                          ? "bg-[#141519]"
+                          : "bg-[#D8D1C7]"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                          effectiveIncludeRemoval
+                            ? "translate-x-[22px]"
+                            : "translate-x-[3px]"
+                        }`}
+                      />
+                    </span>
+                  </button>
+                )}
               </section>
 
               {/* SELECIONE O DIA SECTION */}
@@ -2005,6 +2224,9 @@ function AgendarContent() {
                       onClick={() => {
                         const nextId = String(srv.id);
                         hasUserPickedServiceRef.current = true;
+                        if (isRemovalServiceName(srv.name)) {
+                          setIncludeRemoval(false);
+                        }
                         setShowServicePicker(false);
                         requestAnimationFrame(() => {
                           setSelectedServiceId(nextId);
@@ -2018,11 +2240,15 @@ function AgendarContent() {
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         {srv.imageUrl ? (
-                          <img
-                            src={srv.imageUrl}
-                            alt={srv.name}
-                            className="w-11 h-11 rounded-xl object-cover shrink-0"
-                          />
+                          <div className="w-11 h-11 rounded-xl overflow-hidden bg-[#EADCE0] shrink-0 relative">
+                            <img
+                              src={srv.imageUrl}
+                              alt={srv.name}
+                              loading="eager"
+                              decoding="async"
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
                         ) : (
                           <div className="w-11 h-11 rounded-xl bg-[#EADCE0] flex items-center justify-center shrink-0">
                             <Sparkles className="w-4 h-4 text-[#111111]" />
@@ -2101,18 +2327,41 @@ function AgendarContent() {
             {/* Summary Cream Box (#F4F1EC) */}
             <div className="p-5 rounded-[22px] bg-[#F4F1EC] border border-[#E8E2D9] space-y-4">
               {/* Top Row: Procedimento & Price */}
-              <div className="flex items-start justify-between gap-3 pb-3.5 border-b border-[#E5DFD5]">
-                <div>
-                  <span className="block text-[10px] font-bold uppercase tracking-[0.08em] text-[#78716C]">
-                    PROCEDIMENTO
+              <div className="space-y-2.5 pb-3.5 border-b border-[#E5DFD5]">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <span className="block text-[10px] font-bold uppercase tracking-[0.08em] text-[#78716C]">
+                      PROCEDIMENTO
+                    </span>
+                    <h4 className="text-[16px] font-extrabold text-[#111111] mt-0.5">
+                      {selectedService.name}
+                    </h4>
+                  </div>
+                  <span className="text-[15px] font-extrabold text-[#111111] shrink-0">
+                    {formatBRL(selectedService.price)}
                   </span>
-                  <h4 className="text-[16px] font-extrabold text-[#111111] mt-0.5">
-                    {selectedService.name}
-                  </h4>
                 </div>
-                <span className="text-[17px] font-extrabold text-[#111111] shrink-0">
-                  {formatBRL(selectedService.price)}
-                </span>
+
+                {effectiveIncludeRemoval && (
+                  <>
+                    <div className="flex items-center justify-between gap-3 text-[13px]">
+                      <span className="font-semibold text-[#574147]">
+                        + {removalAddon.name}
+                      </span>
+                      <span className="font-bold text-[#111111] shrink-0">
+                        {formatBRL(removalAddon.price)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#E5DFD5]/80">
+                      <span className="text-[11px] font-extrabold uppercase tracking-[0.08em] text-[#78716C]">
+                        TOTAL
+                      </span>
+                      <span className="text-[17px] font-extrabold text-[#111111] shrink-0">
+                        {formatBRL(bookingTotalPrice)}
+                      </span>
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* Details Rows */}
@@ -2272,45 +2521,105 @@ function AgendarContent() {
                     Nenhum agendamento ativo encontrado para este WhatsApp.
                   </p>
                 ) : (
-                  lookupResults.map((item, idx) => (
-                    <div
-                      key={item.id}
-                      style={{ animationDelay: `${idx * 40}ms` }}
-                      className="p-4 rounded-2xl bg-[#FAF8F5] border border-[#E5E0D8] space-y-2.5 animate-card"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <p className="text-sm font-bold text-[#111111]">
-                            {item.serviceName}
-                          </p>
-                          <p className="text-xs text-[#78716C]">
-                            {item.date.split("-").reverse().join("/")} às{" "}
-                            <b className="text-[#111111]">{item.time}</b>
-                          </p>
-                        </div>
-                        <span className="text-sm font-extrabold text-[#111111]">
-                          {formatBRL(item.price)}
-                        </span>
-                      </div>
+                  lookupResults.map((item, idx) => {
+                    const itemBaseName = stripRemovalSuffix(item.serviceName);
+                    const itemHasRemoval = hasRemovalAddon(item.serviceName);
+                    const itemCanToggleRemoval =
+                      !isRemovalServiceName(itemBaseName);
+                    const isTogglingThis = togglingLookupRemovalId === item.id;
 
-                      <button
-                        type="button"
-                        onClick={() => openEditAppointment(item)}
-                        className="w-full py-3.5 px-4 rounded-2xl bg-[#141519] hover:bg-zinc-800 text-white text-xs font-bold flex items-center justify-center gap-2 smooth-press cursor-pointer"
+                    return (
+                      <div
+                        key={item.id}
+                        style={{ animationDelay: `${idx * 40}ms` }}
+                        className="p-4 rounded-2xl bg-[#FAF8F5] border border-[#E5E0D8] space-y-2.5 animate-card"
                       >
-                        <Pencil className="w-4 h-4" /> Editar agendamento
-                      </button>
-                      <button
-                        type="button"
-                        disabled={cancelingId === item.id}
-                        onClick={() => setConfirmCancelClientAppt(item)}
-                        className="w-full py-3.5 px-4 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm smooth-press cursor-pointer"
-                      >
-                        <XCircle className="w-4 h-4 stroke-[2.2]" />
-                        <span>Desmarcar horário</span>
-                      </button>
-                    </div>
-                  ))
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-bold text-[#111111]">
+                              {item.serviceName}
+                            </p>
+                            <p className="text-xs text-[#78716C]">
+                              {item.date.split("-").reverse().join("/")} às{" "}
+                              <b className="text-[#111111]">{item.time}</b>
+                            </p>
+                          </div>
+                          <span className="text-sm font-extrabold text-[#111111] shrink-0">
+                            {formatBRL(item.price)}
+                          </span>
+                        </div>
+
+                        {itemCanToggleRemoval && (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={itemHasRemoval}
+                            disabled={
+                              togglingLookupRemovalId !== null ||
+                              cancelingId === item.id
+                            }
+                            onClick={() => handleToggleLookupRemoval(item)}
+                            className={`w-full px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer disabled:opacity-60 ${
+                              itemHasRemoval
+                                ? "bg-[#FAF4F6] border-[#D8B8C2]"
+                                : "bg-white border-[#E5E0D8] hover:bg-[#F4F1EC]"
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-extrabold text-[#111111]">
+                                  {itemHasRemoval
+                                    ? `${removalAddon.name} incluída`
+                                    : `Adicionar ${removalAddon.name}`}
+                                </span>
+                                <span className="text-[11px] font-bold text-[#574147]">
+                                  (+ {formatBRL(removalAddon.price)})
+                                </span>
+                              </div>
+                            </div>
+                            <span className="flex items-center gap-1.5 shrink-0">
+                              {isTogglingThis && (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#574147]" />
+                              )}
+                              <span
+                                aria-hidden="true"
+                                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                                  itemHasRemoval
+                                    ? "bg-[#141519]"
+                                    : "bg-[#D8D1C7]"
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                                    itemHasRemoval
+                                      ? "translate-x-[18px]"
+                                      : "translate-x-[3px]"
+                                  }`}
+                                />
+                              </span>
+                            </span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => openEditAppointment(item)}
+                          className="w-full py-3.5 px-4 rounded-2xl bg-[#141519] hover:bg-zinc-800 text-white text-xs font-bold flex items-center justify-center gap-2 smooth-press cursor-pointer"
+                        >
+                          <Pencil className="w-4 h-4" /> Editar agendamento
+                        </button>
+                        <button
+                          type="button"
+                          disabled={cancelingId === item.id}
+                          onClick={() => setConfirmCancelClientAppt(item)}
+                          className="w-full py-3.5 px-4 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm smooth-press cursor-pointer"
+                        >
+                          <XCircle className="w-4 h-4 stroke-[2.2]" />
+                          <span>Desmarcar horário</span>
+                        </button>
+                      </div>
+                    );
+                  })
                 )}
               </ScrollArea>
             )}
@@ -2348,7 +2657,12 @@ function AgendarContent() {
             id="reschedule-service"
             value={editServiceId}
             onChange={(e) => {
-              setEditServiceId(e.target.value);
+              const nextId = e.target.value;
+              setEditServiceId(nextId);
+              const picked = services.find((s) => String(s.id) === nextId);
+              if (picked && isRemovalServiceName(picked.name)) {
+                setEditIncludeRemoval(false);
+              }
               setEditError("");
             }}
             disabled={editSaving}
@@ -2357,7 +2671,7 @@ function AgendarContent() {
             {editingAppointment &&
               !services.some((srv) => srv.id === editingAppointment.serviceId) && (
                 <option value="">
-                  {editingAppointment.serviceName} — {formatBRL(editingAppointment.price)} (atual)
+                  {stripRemovalSuffix(editingAppointment.serviceName)} — {formatBRL(editingAppointment.price)} (atual)
                 </option>
               )}
             {services.map((srv) => (
@@ -2367,11 +2681,62 @@ function AgendarContent() {
               </option>
             ))}
           </select>
-          {selectedEditService &&
-            editingAppointment &&
-            selectedEditService.id !== editingAppointment.serviceId && (
+
+          {!isEditServiceRemoval && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={effectiveEditIncludeRemoval}
+              disabled={editSaving}
+              onClick={() => {
+                setEditIncludeRemoval((prev) => !prev);
+                setEditError("");
+              }}
+              className={`w-full px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                effectiveEditIncludeRemoval
+                  ? "bg-[#FAF4F6] border-[#D8B8C2]"
+                  : "bg-[#FAF8F5] border-[#E5E0D8]"
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-extrabold text-[#111111]">
+                    Adicionar {removalAddon.name}
+                  </span>
+                  <span className="text-[11px] font-bold text-[#574147]">
+                    (+ {formatBRL(removalAddon.price)})
+                  </span>
+                </div>
+              </div>
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  effectiveEditIncludeRemoval
+                    ? "bg-[#141519]"
+                    : "bg-[#D8D1C7]"
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                    effectiveEditIncludeRemoval
+                      ? "translate-x-[18px]"
+                      : "translate-x-[3px]"
+                  }`}
+                />
+              </span>
+            </button>
+          )}
+
+          {editingAppointment &&
+            editPreviewTotalPrice !== null &&
+            ((selectedEditService &&
+              selectedEditService.id !== editingAppointment.serviceId) ||
+              effectiveEditIncludeRemoval !==
+                hasRemovalAddon(editingAppointment.serviceName)) && (
               <p className="text-[11px] font-semibold text-[#574147]">
-                Novo valor: {formatBRL(selectedEditService.price)} • {selectedEditService.duration}
+                Novo valor: {formatBRL(editPreviewTotalPrice)}
+                {effectiveEditIncludeRemoval ? ` (inclui ${removalAddon.name})` : ""}
+                {selectedEditService ? ` • ${selectedEditService.duration}` : ""}
               </p>
             )}
         </div>

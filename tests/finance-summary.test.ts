@@ -105,4 +105,23 @@ describe("finance-summary helpers", () => {
       [2, 1]
     );
   });
+
+  it("soma sempre o valor real registrado nos agendamentos (com centavos), independente do catálogo", () => {
+    const appointments = [
+      { id: 1, date: "2026-12-20", time: "17:00", status: "concluido", price: 65.1 },
+      { id: 2, date: "2026-12-20", time: "19:45", status: "concluido", price: 90.2 },
+      { id: 3, date: "2026-12-20", time: "20:30", status: "agendado", price: 55.4 },
+    ];
+
+    const summary = calculateFinanceSummary({
+      appointments,
+      filter: "mes",
+      monthYear: "2026-12",
+      weekRefDate: "2026-12-20",
+    });
+
+    assert.equal(summary.received, 155.3);
+    assert.equal(summary.remaining, 55.4);
+    assert.equal(summary.total, 210.7);
+  });
 });

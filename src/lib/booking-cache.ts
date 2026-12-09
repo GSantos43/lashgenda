@@ -1,4 +1,11 @@
 import type { StorageLike } from "./home-cache";
+import {
+  DEFAULT_REMOVAL_LABEL,
+  DEFAULT_REMOVAL_PRICE,
+  resolveRemovalAddon,
+  roundCurrency,
+  type RemovalAddonInfo,
+} from "./removal-addon";
 
 export interface BookingCacheConfig {
   studioName: string;
@@ -25,6 +32,7 @@ export interface BookingCachePayload {
   config: BookingCacheConfig;
   services: BookingCacheService[];
   fullDayBlockedDates: string[];
+  removalAddon: RemovalAddonInfo;
 }
 
 export interface BookingCacheData extends BookingCachePayload {
@@ -50,9 +58,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function sanitizeImageUrl(raw: unknown): string {
+function sanitizeImageUrl(
+  raw: unknown,
+  preserveLargeDataImages = false
+): string {
   if (typeof raw !== "string") return "";
-  if (raw.startsWith("data:") && raw.length > MAX_CACHED_IMAGE_URL_LENGTH) {
+  if (
+    !preserveLargeDataImages &&
+    raw.startsWith("data:") &&
+    raw.length > MAX_CACHED_IMAGE_URL_LENGTH
+  ) {
     return "";
   }
   return raw;
@@ -102,7 +117,10 @@ export function getClosedWeekdays(
   return closed;
 }
 
-function sanitizeConfig(raw: unknown): BookingCacheConfig | null {
+function sanitizeConfig(
+  raw: unknown,
+  preserveLargeDataImages = false
+): BookingCacheConfig | null {
   if (!isRecord(raw)) return null;
   if (typeof raw.studioName !== "string") return null;
 
@@ -111,7 +129,7 @@ function sanitizeConfig(raw: unknown): BookingCacheConfig | null {
     professionalName:
       typeof raw.professionalName === "string" ? raw.professionalName : "",
     whatsapp: typeof raw.whatsapp === "string" ? raw.whatsapp : "",
-    logoUrl: sanitizeImageUrl(raw.logoUrl),
+    logoUrl: sanitizeImageUrl(raw.logoUrl, preserveLargeDataImages),
     minAdvanceHours:
       typeof raw.minAdvanceHours === "number" &&
       Number.isFinite(raw.minAdvanceHours)
@@ -126,7 +144,10 @@ function sanitizeConfig(raw: unknown): BookingCacheConfig | null {
   };
 }
 
-function sanitizeService(raw: unknown): BookingCacheService | null {
+function sanitizeService(
+  raw: unknown,
+  preserveLargeDataImages = false
+): BookingCacheService | null {
   if (!isRecord(raw)) return null;
   if (
     typeof raw.id !== "number" ||
@@ -145,22 +166,58 @@ function sanitizeService(raw: unknown): BookingCacheService | null {
     description: typeof raw.description === "string" ? raw.description : "",
     price: raw.price,
     duration: typeof raw.duration === "string" ? raw.duration : "",
-    imageUrl: sanitizeImageUrl(raw.imageUrl),
+    imageUrl: sanitizeImageUrl(raw.imageUrl, preserveLargeDataImages),
     featured: Boolean(raw.featured),
   };
 }
 
-export function normalizeBookingPayload(input: {
-  config: unknown;
-  services: unknown;
-  fullDayBlockedDates?: unknown;
-}): BookingCachePayload | null {
-  const config = sanitizeConfig(input.config);
+function sanitizeRemovalAddon(
+  raw: unknown,
+  fallbackServices: BookingCacheService[]
+): RemovalAddonInfo {
+  if (
+    isRecord(raw) &&
+    typeof raw.price === "number" &&
+    Number.isFinite(raw.price) &&
+    raw.price >= 0
+  ) {
+    return {
+      serviceId:
+        typeof raw.serviceId === "number" && Number.isFinite(raw.serviceId)
+          ? raw.serviceId
+          : null,
+      name:
+        typeof raw.name === "string" && raw.name.trim()
+          ? raw.name.trim()
+          : DEFAULT_REMOVAL_LABEL,
+      price: roundCurrency(raw.price),
+    };
+  }
+  const resolved = resolveRemovalAddon(fallbackServices);
+  return {
+    ...resolved,
+    price: Number.isFinite(resolved.price)
+      ? resolved.price
+      : DEFAULT_REMOVAL_PRICE,
+  };
+}
+
+export function normalizeBookingPayload(
+  input: {
+    config: unknown;
+    services: unknown;
+    fullDayBlockedDates?: unknown;
+    removalAddon?: unknown;
+  },
+  options?: { preserveLargeDataImages?: boolean }
+): BookingCachePayload | null {
+  const preserveLargeDataImages = Boolean(options?.preserveLargeDataImages);
+  const config = sanitizeConfig(input.config, preserveLargeDataImages);
   if (!config || !Array.isArray(input.services)) return null;
 
   const services: BookingCacheService[] = [];
   for (const item of input.services) {
-    const clean = sanitizeService(item);
+    const clean = sanitizeService(item, preserveLargeDataImages);
     if (!clean) return null;
     services.push(clean);
   }
@@ -169,6 +226,7 @@ export function normalizeBookingPayload(input: {
     config,
     services,
     fullDayBlockedDates: sanitizeBlockedDates(input.fullDayBlockedDates),
+    removalAddon: sanitizeRemovalAddon(input.removalAddon, services),
   };
 }
 
@@ -180,7 +238,8 @@ export function isSameBookingData(
     JSON.stringify(a.config) === JSON.stringify(b.config) &&
     JSON.stringify(a.services) === JSON.stringify(b.services) &&
     JSON.stringify(a.fullDayBlockedDates) ===
-      JSON.stringify(b.fullDayBlockedDates)
+      JSON.stringify(b.fullDayBlockedDates) &&
+    JSON.stringify(a.removalAddon) === JSON.stringify(b.removalAddon)
   );
 }
 
@@ -200,6 +259,7 @@ export function readBookingCache(
       config: parsed.config,
       services: parsed.services,
       fullDayBlockedDates: parsed.fullDayBlockedDates,
+      removalAddon: parsed.removalAddon,
     });
     if (!normalized) return null;
 
@@ -213,6 +273,7 @@ export function readBookingCache(
       config: normalized.config,
       services: normalized.services,
       fullDayBlockedDates: normalized.fullDayBlockedDates,
+      removalAddon: normalized.removalAddon,
     };
   } catch {
     return null;
@@ -224,6 +285,7 @@ export function writeBookingCache(
     config: unknown;
     services: unknown;
     fullDayBlockedDates?: unknown;
+    removalAddon?: unknown;
   },
   storage: StorageLike | null = getDefaultStorage(),
   now: number = Date.now()
@@ -237,6 +299,7 @@ export function writeBookingCache(
     config: normalized.config,
     services: normalized.services,
     fullDayBlockedDates: normalized.fullDayBlockedDates,
+    removalAddon: normalized.removalAddon,
   };
 
   if (!storage) return payload;
@@ -246,4 +309,15 @@ export function writeBookingCache(
     // Ignore storage quota / privacy mode errors
   }
   return payload;
+}
+
+export function clearBookingCache(
+  storage: StorageLike | null = getDefaultStorage()
+): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(BOOKING_CACHE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }

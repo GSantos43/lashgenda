@@ -1,4 +1,13 @@
 import { weekdayForDate } from "./schedule";
+import {
+  DEFAULT_REMOVAL_PRICE,
+  calculateTotalWithRemoval,
+  formatServiceNameWithRemoval,
+  hasRemovalAddon,
+  isRemovalServiceName,
+  roundCurrency,
+  stripRemovalSuffix,
+} from "./removal-addon";
 
 export const ACTIVE_APPOINTMENT_STATUSES = ["agendado", "concluido"] as const;
 export const ALLOWED_APPOINTMENT_STATUSES = [
@@ -104,6 +113,7 @@ export interface ManualAppointmentService {
 export interface ManualAppointmentTx {
   acquireSlotLock?: (date: string, time: string) => Promise<void>;
   findServiceById: (id: number) => Promise<ManualAppointmentService | null>;
+  findRemovalAddonPrice?: () => Promise<number>;
   findConflictingAppointment: (params: {
     date: string;
     time: string;
@@ -131,6 +141,8 @@ export interface ManualAppointmentInput {
   clientPhone: unknown;
   clientAddress?: unknown;
   clientNotes?: unknown;
+  includeRemoval?: unknown;
+  price?: unknown;
 }
 
 function normalizePhoneDigits(phone: string): string {
@@ -182,6 +194,20 @@ export async function executeManualAppointmentCreate(
     return { error: "Informe o nome da cliente.", status: 400 };
   }
 
+  const hasExplicitPrice =
+    input.price !== undefined && input.price !== null && input.price !== "";
+  let explicitPrice: number | undefined;
+  if (hasExplicitPrice) {
+    const parsedPrice = parseNonNegativeNumber(input.price);
+    if (parsedPrice === null) {
+      return {
+        error: "Informe um valor válido para o atendimento.",
+        status: 400,
+      };
+    }
+    explicitPrice = roundCurrency(parsedPrice);
+  }
+
   const service = await tx.findServiceById(serviceId);
   if (!service) {
     return { error: "Serviço inválido.", status: 400 };
@@ -196,10 +222,30 @@ export async function executeManualAppointmentCreate(
     return { error: SLOT_ALREADY_BOOKED_MESSAGE, status: 409 };
   }
 
+  const includeRemoval =
+    Boolean(input.includeRemoval) && !isRemovalServiceName(service.name);
+  const removalPrice =
+    includeRemoval && explicitPrice === undefined
+      ? (await tx.findRemovalAddonPrice?.()) ?? DEFAULT_REMOVAL_PRICE
+      : 0;
+  const finalServiceName = formatServiceNameWithRemoval(
+    service.name,
+    includeRemoval
+  );
+  const finalPrice =
+    explicitPrice !== undefined
+      ? explicitPrice
+      : calculateTotalWithRemoval(
+          service.price,
+          includeRemoval,
+          removalPrice,
+          service.name
+        );
+
   await tx.createAppointment({
     serviceId: service.id,
-    serviceName: service.name,
-    price: service.price,
+    serviceName: finalServiceName,
+    price: finalPrice,
     duration: service.duration,
     date,
     time,
@@ -313,6 +359,7 @@ export interface AdminAppointmentUpdateTx {
     id: number
   ) => Promise<AdminEditableAppointment | null>;
   findServiceById: (id: number) => Promise<ManualAppointmentService | null>;
+  findRemovalAddonPrice?: () => Promise<number>;
   findConflictingAppointment: (params: {
     excludeId: number;
     date: string;
@@ -345,6 +392,7 @@ export interface AdminAppointmentUpdateInput {
   clientPhone?: unknown;
   clientAddress?: unknown;
   clientNotes?: unknown;
+  includeRemoval?: unknown;
 }
 
 function parseNonNegativeNumber(value: unknown): number | null {
@@ -444,9 +492,11 @@ export async function executeAdminAppointmentUpdate(
       : appointment.clientNotes;
 
   let nextServiceId = appointment.serviceId;
-  let nextServiceName = appointment.serviceName;
+  let baseServiceName = stripRemovalSuffix(appointment.serviceName);
   let nextDuration = appointment.duration;
-  let defaultPrice = appointment.price;
+  const currentHasRemoval = hasRemovalAddon(appointment.serviceName);
+  let defaultBasePrice = appointment.price;
+  let serviceWasReplaced = false;
 
   if (
     parsedServiceId !== undefined &&
@@ -457,13 +507,44 @@ export async function executeAdminAppointmentUpdate(
       return { error: "Procedimento inválido.", status: 400 };
     }
     nextServiceId = service.id;
-    nextServiceName = service.name;
+    baseServiceName = stripRemovalSuffix(service.name);
     nextDuration = service.duration;
-    defaultPrice = service.price;
+    defaultBasePrice = service.price;
+    serviceWasReplaced = true;
   }
 
-  const nextPrice =
-    explicitPrice !== undefined ? explicitPrice : defaultPrice;
+  const effectiveIncludeRemoval =
+    typeof input.includeRemoval === "boolean"
+      ? input.includeRemoval && !isRemovalServiceName(baseServiceName)
+      : currentHasRemoval && !isRemovalServiceName(baseServiceName);
+
+  const nextServiceName = formatServiceNameWithRemoval(
+    baseServiceName,
+    effectiveIncludeRemoval
+  );
+
+  let nextPrice: number;
+  if (explicitPrice !== undefined) {
+    nextPrice = explicitPrice;
+  } else if (serviceWasReplaced) {
+    const removalPrice = effectiveIncludeRemoval
+      ? (await tx.findRemovalAddonPrice?.()) ?? DEFAULT_REMOVAL_PRICE
+      : 0;
+    nextPrice = calculateTotalWithRemoval(
+      defaultBasePrice,
+      effectiveIncludeRemoval,
+      removalPrice,
+      baseServiceName
+    );
+  } else if (effectiveIncludeRemoval !== currentHasRemoval) {
+    const removalPrice =
+      (await tx.findRemovalAddonPrice?.()) ?? DEFAULT_REMOVAL_PRICE;
+    nextPrice = effectiveIncludeRemoval
+      ? roundCurrency(appointment.price + removalPrice)
+      : Math.max(0, roundCurrency(appointment.price - removalPrice));
+  } else {
+    nextPrice = appointment.price;
+  }
 
   const currentTime = normalizeAppointmentTime(appointment.time) ?? appointment.time;
   const dateTimeChanged = date !== appointment.date || time !== currentTime;

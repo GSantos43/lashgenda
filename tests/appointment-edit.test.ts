@@ -127,14 +127,10 @@ function createMockTx(overrides: Partial<MockState> = {}): {
         ...current,
         date: data.date,
         time: data.time,
-        ...(data.serviceId !== undefined
-          ? {
-              serviceId: data.serviceId,
-              serviceName: data.serviceName ?? current.serviceName,
-              price: data.price ?? current.price,
-              duration: data.duration ?? current.duration,
-            }
-          : {}),
+        ...(data.serviceId !== undefined ? { serviceId: data.serviceId } : {}),
+        ...(data.serviceName !== undefined ? { serviceName: data.serviceName } : {}),
+        ...(data.price !== undefined ? { price: data.price } : {}),
+        ...(data.duration !== undefined ? { duration: data.duration } : {}),
       };
       state.appointments[idx] = updated;
       return updated;
@@ -667,6 +663,55 @@ describe("executeAppointmentEdit", () => {
     );
     assert.ok("error" in conflict);
     assert.equal(conflict.status, 409);
+  });
+
+  it("preserva o valor real do agendamento ao adicionar ou remover remoção mesmo se o preço do catálogo mudou", async () => {
+    const { tx } = createMockTx({
+      appointments: [
+        {
+          id: 10,
+          serviceId: 1,
+          serviceName: "Clássico Fio a Fio",
+          price: 65, // valor real diferente do catálogo (R$ 160)
+          duration: "1h 30min",
+          date: "2026-12-10",
+          time: "15:00",
+          clientName: "Ketellen",
+          clientPhone: "77988350460",
+          status: "agendado",
+        },
+      ],
+    });
+
+    const added = await executeAppointmentEdit(
+      tx,
+      {
+        id: 10,
+        clientPhone: "77988350460",
+        serviceId: 1,
+        date: "2026-12-10",
+        time: "15:00",
+        includeRemoval: true,
+      },
+      FIXED_NOW
+    );
+    assert.ok("appointment" in added);
+    assert.equal(added.appointment.price, 78); // 65 + 13 (não 160 + 13)
+
+    const removed = await executeAppointmentEdit(
+      tx,
+      {
+        id: 10,
+        clientPhone: "77988350460",
+        serviceId: 1,
+        date: "2026-12-10",
+        time: "15:00",
+        includeRemoval: false,
+      },
+      FIXED_NOW
+    );
+    assert.ok("appointment" in removed);
+    assert.equal(removed.appointment.price, 65);
   });
 });
 

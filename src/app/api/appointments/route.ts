@@ -15,6 +15,12 @@ import {
   normalizeAppointmentDate,
   normalizeAppointmentTime,
 } from "@/lib/appointment-slot";
+import {
+  calculateTotalWithRemoval,
+  formatServiceNameWithRemoval,
+  isRemovalServiceName,
+  resolveRemovalAddon,
+} from "@/lib/removal-addon";
 
 
 export async function GET(req: NextRequest) {
@@ -59,6 +65,7 @@ export async function POST(req: NextRequest) {
       clientPhone,
       clientAddress,
       clientNotes,
+      includeRemoval,
     } = body;
 
     if (!serviceId || !date || !time || !clientName || !clientPhone || !clientAddress?.trim()) {
@@ -193,11 +200,31 @@ export async function POST(req: NextRequest) {
         };
       }
 
+      const effectiveIncludeRemoval =
+        Boolean(includeRemoval) && !isRemovalServiceName(service.name);
+      let removalPrice = 0;
+      if (effectiveIncludeRemoval) {
+        const allServices = await tx.service.findMany({
+          select: { id: true, name: true, price: true, active: true },
+        });
+        removalPrice = resolveRemovalAddon(allServices).price;
+      }
+      const finalServiceName = formatServiceNameWithRemoval(
+        service.name,
+        effectiveIncludeRemoval
+      );
+      const finalPrice = calculateTotalWithRemoval(
+        service.price,
+        effectiveIncludeRemoval,
+        removalPrice,
+        service.name
+      );
+
       const created = await tx.appointment.create({
         data: {
           service: { connect: { id: service.id } },
-          serviceName: service.name,
-          price: service.price,
+          serviceName: finalServiceName,
+          price: finalPrice,
           duration: service.duration,
           date: normalizedDate,
           time: normalizedTime,
@@ -210,7 +237,7 @@ export async function POST(req: NextRequest) {
       });
 
       const formattedDate = normalizedDate.split("-").reverse().join("/");
-      const msg = `✨ *Novo Agendamento Confirmado!*\n\n👩 *Cliente:* ${clientName.trim()}\n💆‍♀️ *Procedimento:* ${service.name} (${formatCurrencyBR(service.price)})\n📅 *Data:* ${formattedDate} às *${normalizedTime}*\n📍 *Endereço (Domicílio):* ${(clientAddress || "").trim()}`;
+      const msg = `✨ *Novo Agendamento Confirmado!*\n\n👩 *Cliente:* ${clientName.trim()}\n💆‍♀️ *Procedimento:* ${finalServiceName} (${formatCurrencyBR(finalPrice)})\n📅 *Data:* ${formattedDate} às *${normalizedTime}*\n📍 *Endereço (Domicílio):* ${(clientAddress || "").trim()}`;
 
       await tx.whatsappEvent.create({
         data: {
@@ -218,7 +245,7 @@ export async function POST(req: NextRequest) {
           appointmentId: created.id,
           clientName: clientName.trim(),
           clientPhone: normalizedPhone,
-          serviceName: service.name,
+          serviceName: finalServiceName,
           date: normalizedDate,
           time: normalizedTime,
           message: msg,
@@ -239,7 +266,7 @@ export async function POST(req: NextRequest) {
 
     await sendAdminPush({
       title: "Novo agendamento",
-      body: `${clientName.trim()} marcou ${service.name} para ${formattedDate} às ${normalizedTime}.`,
+      body: `${clientName.trim()} marcou ${appointment.serviceName} para ${formattedDate} às ${normalizedTime}.`,
       url: `/atendimento/${appointment.id}`,
       tag: `appointment-${appointment.id}`,
     }).catch((error) =>
@@ -294,6 +321,12 @@ export async function PUT(req: NextRequest) {
             tx.appointment.findUnique({ where: { id } }),
           findServiceById: (id) =>
             tx.service.findUnique({ where: { id } }),
+          findRemovalAddonPrice: async () => {
+            const allServices = await tx.service.findMany({
+              select: { id: true, name: true, price: true, active: true },
+            });
+            return resolveRemovalAddon(allServices).price;
+          },
           findStudioConfig: () =>
             tx.studioConfig.findUnique({ where: { id: 1 } }),
           findScheduleBlocksByDate: (date) =>
@@ -317,11 +350,13 @@ export async function PUT(req: NextRequest) {
                 ...(data.serviceId !== undefined
                   ? {
                       service: { connect: { id: data.serviceId } },
-                      serviceName: data.serviceName,
-                      price: data.price,
                       duration: data.duration,
                     }
                   : {}),
+                ...(data.serviceName !== undefined
+                  ? { serviceName: data.serviceName }
+                  : {}),
+                ...(data.price !== undefined ? { price: data.price } : {}),
               },
             }),
           createWhatsappEvent: (data) =>

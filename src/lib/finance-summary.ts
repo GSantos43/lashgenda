@@ -119,15 +119,21 @@ export function calculateFinanceSummary<T extends FinanceAppointmentLike>(params
       return (b.time || "").localeCompare(a.time || "");
     });
 
-  const received = completedAppointments.reduce(
-    (acc, cur) => acc + (Number(cur.price) || 0),
-    0
+  const roundCurrency = (value: number) => Math.round(value * 100) / 100;
+
+  const received = roundCurrency(
+    completedAppointments.reduce(
+      (acc, cur) => acc + (Number(cur.price) || 0),
+      0
+    )
   );
-  const remaining = scheduledAppointments.reduce(
-    (acc, cur) => acc + (Number(cur.price) || 0),
-    0
+  const remaining = roundCurrency(
+    scheduledAppointments.reduce(
+      (acc, cur) => acc + (Number(cur.price) || 0),
+      0
+    )
   );
-  const total = received + remaining;
+  const total = roundCurrency(received + remaining);
 
   return {
     filter,

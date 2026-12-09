@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   ChevronLeft,
@@ -13,14 +13,19 @@ import {
   ArrowRight,
 } from "lucide-react";
 import { useNavigationLoader } from "@/components/NavigationLoader";
+import {
+  normalizeBookingPayload,
+  readBookingCache,
+  writeBookingCache,
+} from "@/lib/booking-cache";
 
 interface StudioConfig {
   studioName: string;
   professionalName: string;
-  tagline: string;
+  tagline?: string;
   whatsapp: string;
   logoUrl: string;
-  themeMode: string;
+  themeMode?: string;
 }
 
 interface ServiceItem {
@@ -65,17 +70,39 @@ function CatalogoServiceCardSkeleton() {
 }
 
 function CatalogPhoto({ src, alt }: { src: string; alt: string }) {
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [errored, setErrored] = useState(false);
 
+  useEffect(() => {
+    setErrored(false);
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true);
+    } else {
+      setLoaded(false);
+    }
+  }, [src]);
+
+  if (!src || errored) {
+    return (
+      <div className="w-20 h-20 rounded-2xl bg-[#EADCE0] flex items-center justify-center shrink-0">
+        <Sparkles className="w-6 h-6 text-[#574147]/70" />
+      </div>
+    );
+  }
+
   return (
     <div className="w-20 h-20 rounded-2xl overflow-hidden bg-[#F3EFEA] shrink-0 relative">
-      {!loaded && !errored && (
+      {!loaded && (
         <div className="absolute inset-0 bg-[#E8E2D9] animate-pulse" />
       )}
       <img
+        ref={imgRef}
         src={src}
         alt={alt}
+        loading="lazy"
+        decoding="async"
         onLoad={() => setLoaded(true)}
         onError={() => setErrored(true)}
         className={`w-full h-full object-cover transition-opacity duration-300 ${
@@ -108,20 +135,56 @@ export default function CatalogoPage() {
   }, [pathname]);
 
   useEffect(() => {
+    const cached = readBookingCache();
+    const hadCache = Boolean(cached && cached.services.length > 0);
+    if (cached && cached.services.length > 0) {
+      setConfig(cached.config);
+      setServices(cached.services);
+      setLoading(false);
+    }
+
+    const controller = new AbortController();
+
     async function loadCatalog() {
       try {
-        setLoading(true);
-        const res = await fetch("/api/public", { cache: "no-store" });
+        if (!hadCache) {
+          setLoading(true);
+        }
+        const res = await fetch("/api/public?scope=booking", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         const data = await res.json();
-        if (data.config) setConfig(data.config);
-        if (data.services) setServices(data.services);
+        if (controller.signal.aborted) return;
+
+        const normalized = normalizeBookingPayload(
+          {
+            config: data.config,
+            services: data.services,
+            fullDayBlockedDates: data.fullDayBlockedDates,
+            removalAddon: data.removalAddon,
+          },
+          { preserveLargeDataImages: true }
+        );
+        if (normalized) {
+          setConfig(normalized.config);
+          setServices(normalized.services);
+          writeBookingCache(normalized);
+        } else {
+          if (data.config) setConfig(data.config);
+          if (data.services) setServices(data.services);
+        }
       } catch (err) {
+        if (controller.signal.aborted) return;
         console.error("Erro ao carregar catálogo:", err);
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     }
     loadCatalog();
+    return () => controller.abort();
   }, []);
 
   const categories = [

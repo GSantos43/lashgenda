@@ -11,6 +11,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  GripVertical,
   Loader2,
   Lock,
   LogOut,
@@ -63,6 +64,12 @@ import {
 } from "@/lib/finance-summary";
 import { buildAppointmentReminderMessage } from "@/lib/whatsapp-message";
 import { filterAppointmentsByClientName } from "@/lib/agenda-search";
+import { clearBookingCache } from "@/lib/booking-cache";
+import {
+  assignSequentialOrders,
+  haveSameOrder,
+  reorderItems,
+} from "@/lib/service-order";
 import {
   buildAdminNavUrl,
   parseAdminNavFromSearch,
@@ -76,6 +83,11 @@ import {
   WeeklySlotsOptimisticController,
   type WeeklySlotOperation,
 } from "@/lib/weekly-slots-transaction";
+import {
+  calculateTotalWithRemoval,
+  isRemovalServiceName,
+  resolveRemovalAddon,
+} from "@/lib/removal-addon";
 import {
   blockToFormState,
   createDefaultBlockForm,
@@ -402,6 +414,21 @@ export default function AdminDashboardPage() {
 
   // Action loading & toast feedback
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [draggingServiceId, setDraggingServiceId] = useState<number | null>(
+    null
+  );
+  const [dragOffsetY, setDragOffsetY] = useState<number>(0);
+  const [reorderingServices, setReorderingServices] = useState<boolean>(false);
+  const serviceCardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const serviceDragRef = useRef<{
+    serviceId: number;
+    pointerId: number;
+    startY: number;
+    initialList: ServiceItem[];
+    currentList: ServiceItem[];
+    moved: boolean;
+  } | null>(null);
+  const suppressNextServiceClickRef = useRef<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<"default" | "error">("default");
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -424,6 +451,8 @@ export default function AdminDashboardPage() {
   const [showManualModal, setShowManualModal] = useState(false);
   const [manualAppt, setManualAppt] = useState({
     serviceId: "",
+    price: "",
+    includeRemoval: false,
     date: "",
     time: "09:30",
     clientName: "",
@@ -1822,6 +1851,12 @@ export default function AdminDashboardPage() {
         alert(data.error || "Erro ao executar operação.");
         return;
       }
+      if (
+        payload.action === "save_service" ||
+        payload.action === "delete_service"
+      ) {
+        clearBookingCache();
+      }
       await loadAdminData();
       if (data.message) showToast(data.message);
       if (onSuccess) onSuccess(data);
@@ -1831,6 +1866,179 @@ export default function AdminDashboardPage() {
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const persistServiceOrder = async (
+    nextList: ServiceItem[],
+    previousList: ServiceItem[]
+  ) => {
+    const normalizedNext = assignSequentialOrders(nextList);
+    setServices(normalizedNext);
+    clearBookingCache();
+    setReorderingServices(true);
+    try {
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "reorder_services",
+          orderedIds: normalizedNext
+            .map((item) => item.id)
+            .filter((id): id is number => typeof id === "number"),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setServices(previousList);
+        showToast(
+          data.error || "Não foi possível salvar a ordem do catálogo.",
+          "error"
+        );
+        return;
+      }
+      const canonicalServices: ServiceItem[] = Array.isArray(data.services)
+        ? data.services
+        : normalizedNext;
+      setServices(canonicalServices);
+      if (config) {
+        writeAdminCache({
+          role: userRole,
+          config,
+          appointments,
+          blocks,
+          whatsappEvents,
+          services: canonicalServices,
+        });
+      }
+      showToast(data.message || "Ordem do catálogo atualizada!");
+    } catch (err) {
+      console.error("Erro ao reordenar catálogo:", err);
+      setServices(previousList);
+      showToast("Erro de conexão ao salvar a ordem do catálogo.", "error");
+    } finally {
+      setReorderingServices(false);
+    }
+  };
+
+  const startServiceDrag = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    serviceId: number
+  ) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (services.length < 2 || reorderingServices) return;
+    e.stopPropagation();
+    e.preventDefault();
+
+    const snapshot = services.slice();
+    serviceDragRef.current = {
+      serviceId,
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      initialList: snapshot,
+      currentList: snapshot,
+      moved: false,
+    };
+    setDraggingServiceId(serviceId);
+    setDragOffsetY(0);
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      const drag = serviceDragRef.current;
+      if (!drag || moveEvent.pointerId !== drag.pointerId) return;
+
+      let deltaY = moveEvent.clientY - drag.startY;
+      if (Math.abs(deltaY) > 3) {
+        drag.moved = true;
+      }
+
+      if (moveEvent.clientY < 72) {
+        window.scrollBy({ top: -10 });
+      } else if (moveEvent.clientY > window.innerHeight - 72) {
+        window.scrollBy({ top: 10 });
+      }
+
+      const list = drag.currentList;
+      const currentIdx = list.findIndex((item) => item.id === drag.serviceId);
+      if (currentIdx !== -1) {
+        if (currentIdx < list.length - 1) {
+          const nextId = list[currentIdx + 1].id;
+          const nextEl =
+            typeof nextId === "number"
+              ? serviceCardRefs.current.get(nextId)
+              : undefined;
+          if (nextEl) {
+            const nextRect = nextEl.getBoundingClientRect();
+            if (moveEvent.clientY > nextRect.top + nextRect.height / 2) {
+              const nextList = reorderItems(list, currentIdx, currentIdx + 1);
+              drag.currentList = nextList;
+              drag.startY += nextRect.height + 10;
+              setServices(assignSequentialOrders(nextList));
+              deltaY = moveEvent.clientY - drag.startY;
+            }
+          }
+        }
+        if (currentIdx > 0) {
+          const prevId = list[currentIdx - 1].id;
+          const prevEl =
+            typeof prevId === "number"
+              ? serviceCardRefs.current.get(prevId)
+              : undefined;
+          if (prevEl) {
+            const prevRect = prevEl.getBoundingClientRect();
+            if (moveEvent.clientY < prevRect.top + prevRect.height / 2) {
+              const nextList = reorderItems(list, currentIdx, currentIdx - 1);
+              drag.currentList = nextList;
+              drag.startY -= prevRect.height + 10;
+              setServices(assignSequentialOrders(nextList));
+              deltaY = moveEvent.clientY - drag.startY;
+            }
+          }
+        }
+      }
+
+      setDragOffsetY(deltaY);
+    };
+
+    const finishDrag = (endEvent: PointerEvent) => {
+      const drag = serviceDragRef.current;
+      if (!drag || endEvent.pointerId !== drag.pointerId) return;
+
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", finishDrag);
+      window.removeEventListener("pointercancel", finishDrag);
+
+      serviceDragRef.current = null;
+      setDraggingServiceId(null);
+      setDragOffsetY(0);
+
+      if (drag.moved) {
+        suppressNextServiceClickRef.current = true;
+        requestAnimationFrame(() => {
+          suppressNextServiceClickRef.current = false;
+        });
+      }
+
+      if (!haveSameOrder(drag.initialList, drag.currentList)) {
+        void persistServiceOrder(drag.currentList, drag.initialList);
+      }
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", finishDrag);
+    window.addEventListener("pointercancel", finishDrag);
+  };
+
+  const moveServiceByOffset = (index: number, delta: -1 | 1) => {
+    const targetIdx = index + delta;
+    if (
+      reorderingServices ||
+      targetIdx < 0 ||
+      targetIdx >= services.length
+    ) {
+      return;
+    }
+    const previousList = services.slice();
+    const nextList = reorderItems(previousList, index, targetIdx);
+    void persistServiceOrder(nextList, previousList);
   };
 
   const handleSelectBlockDate = (date: string) => {
@@ -2537,15 +2745,18 @@ export default function AdminDashboardPage() {
     (a) => a.status === "agendado"
   );
 
-  const receivedAmountToday = completedToday.reduce(
-    (acc, cur) => acc + cur.price,
-    0
-  );
-  const toReceiveAmountToday = remainingToday.reduce(
-    (acc, cur) => acc + cur.price,
-    0
-  );
-  const forecastAmountToday = receivedAmountToday + toReceiveAmountToday;
+  const receivedAmountToday =
+    Math.round(
+      completedToday.reduce((acc, cur) => acc + (Number(cur.price) || 0), 0) *
+        100
+    ) / 100;
+  const toReceiveAmountToday =
+    Math.round(
+      remainingToday.reduce((acc, cur) => acc + (Number(cur.price) || 0), 0) *
+        100
+    ) / 100;
+  const forecastAmountToday =
+    Math.round((receivedAmountToday + toReceiveAmountToday) * 100) / 100;
 
   // Group daily appointments by MANHÃ (<= 12:30) and TARDE (> 12:30)
   const morningAppts = dailyAppointments.filter((a) => {
@@ -4066,7 +4277,13 @@ export default function AdminDashboardPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setManualAppt((prev) => ({ ...prev, date: agendaDate, serviceId: "" }));
+                  setManualAppt((prev) => ({
+                    ...prev,
+                    date: agendaDate,
+                    serviceId: "",
+                    price: "",
+                    includeRemoval: false,
+                  }));
                   setShowManualModal(true);
                 }}
                 className="py-4 px-4 rounded-[20px] bg-[#141519] hover:bg-zinc-800 text-white font-bold text-[14px] flex items-center justify-center gap-2 shadow-md smooth-press cursor-pointer"
@@ -4100,6 +4317,13 @@ export default function AdminDashboardPage() {
                 <h2 className="text-[20px] font-extrabold text-[#111111]">
                   Catálogo
                 </h2>
+                {services.length > 1 && (
+                  <p className="text-[11px] font-medium text-[#78716C] mt-0.5">
+                    {reorderingServices
+                      ? "Salvando nova ordem..."
+                      : "Arraste pelo ícone para ordenar no agendamento"}
+                  </p>
+                )}
               </div>
               <button
                 type="button"
@@ -4144,20 +4368,79 @@ export default function AdminDashboardPage() {
                       </div>
                     </div>
                   ))
-                : services.map((srv, idx) => (
+                : services.map((srv, idx) => {
+                const isDragging =
+                  typeof srv.id === "number" && draggingServiceId === srv.id;
+                return (
                 <div
-                  key={srv.id}
-                  style={{ animationDelay: `${idx * 35}ms` }}
-                  onClick={() => setEditingService(srv)}
+                  key={srv.id ?? `srv-${idx}`}
+                  ref={(node) => {
+                    if (typeof srv.id !== "number") return;
+                    if (node) {
+                      serviceCardRefs.current.set(srv.id, node);
+                    } else {
+                      serviceCardRefs.current.delete(srv.id);
+                    }
+                  }}
+                  style={
+                    isDragging
+                      ? {
+                          transform: `translate3d(0, ${dragOffsetY}px, 0) scale(1.02)`,
+                        }
+                      : draggingServiceId === null
+                      ? { animationDelay: `${idx * 35}ms` }
+                      : undefined
+                  }
+                  onClick={() => {
+                    if (suppressNextServiceClickRef.current || draggingServiceId !== null) {
+                      return;
+                    }
+                    setEditingService(srv);
+                  }}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ")
                       setEditingService(srv);
                   }}
-                  className="p-3.5 rounded-[22px] bg-white shadow-[0_2px_10px_rgba(0,0,0,0.02)] flex items-center justify-between gap-3 cursor-pointer animate-card smooth-card"
+                  className={`p-3.5 rounded-[22px] bg-white flex items-center justify-between gap-2.5 cursor-pointer select-none ${
+                    isDragging
+                      ? "relative z-20 shadow-[0_14px_32px_rgba(20,21,25,0.16)] ring-2 ring-[#141519]/20"
+                      : "shadow-[0_2px_10px_rgba(0,0,0,0.02)] transition-transform duration-200 ease-out smooth-card"
+                  } ${draggingServiceId === null ? "animate-card" : ""}`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {services.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label={`Reordenar ${srv.name} (arraste ou use setas para cima/baixo)`}
+                        title="Arraste para reordenar"
+                        onPointerDown={(e) => {
+                          if (typeof srv.id === "number") {
+                            startServiceDrag(e, srv.id);
+                          }
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => {
+                          if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            moveServiceByOffset(idx, -1);
+                          } else if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            moveServiceByOffset(idx, 1);
+                          }
+                        }}
+                        className={`w-7 h-10 -ml-1 rounded-xl flex items-center justify-center shrink-0 touch-none select-none transition-colors ${
+                          isDragging
+                            ? "text-[#141519] bg-[#F4F1EC] cursor-grabbing"
+                            : "text-[#A8A29E] hover:text-[#111111] hover:bg-[#FAF8F5] cursor-grab"
+                        }`}
+                      >
+                        <GripVertical className="w-4 h-4 stroke-[2.2]" />
+                      </button>
+                    )}
                     {srv.imageUrl && (
                       <AdminThumbImage src={srv.imageUrl} alt={srv.name} />
                     )}
@@ -4200,7 +4483,8 @@ export default function AdminDashboardPage() {
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </main>
         )}
@@ -7256,9 +7540,33 @@ export default function AdminDashboardPage() {
                 </label>
                 <select
                   value={manualAppt.serviceId}
-                  onChange={(e) =>
-                    setManualAppt({ ...manualAppt, serviceId: e.target.value })
-                  }
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    const picked = services.find(
+                      (s) => String(s.id) === nextId
+                    );
+                    const nextRemoval =
+                      picked && isRemovalServiceName(picked.name)
+                        ? false
+                        : manualAppt.includeRemoval;
+                    const removalAddon = resolveRemovalAddon(services);
+                    const suggestedPrice = picked
+                      ? String(
+                          calculateTotalWithRemoval(
+                            picked.price,
+                            nextRemoval,
+                            removalAddon.price,
+                            picked.name
+                          )
+                        )
+                      : "";
+                    setManualAppt({
+                      ...manualAppt,
+                      serviceId: nextId,
+                      includeRemoval: nextRemoval,
+                      price: suggestedPrice,
+                    });
+                  }}
                   className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-xs font-bold text-[#111111]"
                 >
                   <option value="" disabled>Escolha o procedimento</option>
@@ -7268,6 +7576,123 @@ export default function AdminDashboardPage() {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              {(() => {
+                const pickedManualService = services.find(
+                  (s) => String(s.id) === String(manualAppt.serviceId)
+                );
+                if (isRemovalServiceName(pickedManualService?.name)) {
+                  return null;
+                }
+                const manualRemovalAddon = resolveRemovalAddon(services);
+                return (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={manualAppt.includeRemoval}
+                    onClick={() =>
+                      setManualAppt((prev) => {
+                        const nextRemoval = !prev.includeRemoval;
+                        const currentNumeric = Number(
+                          prev.price.trim().replace(",", ".")
+                        );
+                        const hasCurrentNumeric =
+                          prev.price.trim() !== "" &&
+                          Number.isFinite(currentNumeric);
+                        let nextPrice = prev.price;
+                        if (hasCurrentNumeric) {
+                          nextPrice = String(
+                            nextRemoval
+                              ? Math.round(
+                                  (currentNumeric + manualRemovalAddon.price) *
+                                    100
+                                ) / 100
+                              : Math.max(
+                                  0,
+                                  Math.round(
+                                    (currentNumeric -
+                                      manualRemovalAddon.price) *
+                                      100
+                                  ) / 100
+                                )
+                          );
+                        } else if (pickedManualService) {
+                          nextPrice = String(
+                            calculateTotalWithRemoval(
+                              pickedManualService.price,
+                              nextRemoval,
+                              manualRemovalAddon.price,
+                              pickedManualService.name
+                            )
+                          );
+                        }
+                        return {
+                          ...prev,
+                          includeRemoval: nextRemoval,
+                          price: nextPrice,
+                        };
+                      })
+                    }
+                    className={`w-full px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                      manualAppt.includeRemoval
+                        ? "bg-[#FAF4F6] border-[#D8B8C2]"
+                        : "bg-[#FAF8F5] border-[#E5E0D8]"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-extrabold text-[#111111]">
+                          Adicionar {manualRemovalAddon.name}
+                        </span>
+                        <span className="text-[11px] font-bold text-[#574147]">
+                          (+ {formatBRL(manualRemovalAddon.price)})
+                        </span>
+                      </div>
+                      <p className="text-[10px] font-medium text-[#78716C] mt-0.5">
+                        Ajusta automaticamente o valor do atendimento abaixo
+                      </p>
+                    </div>
+                    <span
+                      aria-hidden="true"
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        manualAppt.includeRemoval
+                          ? "bg-[#141519]"
+                          : "bg-[#D8D1C7]"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                          manualAppt.includeRemoval
+                            ? "translate-x-[18px]"
+                            : "translate-x-[3px]"
+                        }`}
+                      />
+                    </span>
+                  </button>
+                );
+              })()}
+
+              <div>
+                <label
+                  htmlFor="admin-manual-price"
+                  className="text-[10px] font-bold uppercase text-[#78716C] block mb-1"
+                >
+                  Valor do Atendimento (R$)
+                </label>
+                <input
+                  id="admin-manual-price"
+                  type="number"
+                  inputMode="decimal"
+                  step="0.01"
+                  min="0"
+                  value={manualAppt.price}
+                  onChange={(e) =>
+                    setManualAppt({ ...manualAppt, price: e.target.value })
+                  }
+                  placeholder="Ex: 160.00"
+                  className="w-full bg-[#FAF8F5] border border-[#E5E0D8] rounded-xl p-3 text-xs font-bold text-[#111111]"
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
@@ -7542,6 +7967,8 @@ export default function AdminDashboardPage() {
                       setAgendaDate(manualAppt.date);
                       setManualAppt((prev) => ({
                         ...prev,
+                        price: "",
+                        includeRemoval: false,
                         clientName: "",
                         clientPhone: "",
                         clientAddress: "",

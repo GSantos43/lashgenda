@@ -4,6 +4,15 @@ import {
   slotsForWeekday,
   weekdayForDate,
 } from "./schedule";
+import {
+  DEFAULT_REMOVAL_PRICE,
+  calculateTotalWithRemoval,
+  formatServiceNameWithRemoval,
+  hasRemovalAddon,
+  isRemovalServiceName,
+  roundCurrency,
+  stripRemovalSuffix,
+} from "./removal-addon";
 
 export interface AppointmentRecord {
   id: number;
@@ -44,6 +53,7 @@ export interface AppointmentEditTx {
   acquireSlotLock?: (date: string, time: string) => Promise<void>;
   findAppointmentById(id: number): Promise<AppointmentRecord | null>;
   findServiceById(id: number): Promise<ServiceRecord | null>;
+  findRemovalAddonPrice?: () => Promise<number>;
   findStudioConfig(): Promise<StudioScheduleConfig | null>;
   findScheduleBlocksByDate(date: string): Promise<ScheduleBlockRecord[]>;
   findConflictingAppointment(params: {
@@ -80,6 +90,7 @@ export interface ParsedAppointmentEditInput {
   date: string;
   time: string;
   serviceId?: number;
+  includeRemoval?: boolean;
 }
 
 export interface AppointmentEditSuccess {
@@ -87,6 +98,7 @@ export interface AppointmentEditSuccess {
   changes: {
     dateTimeChanged: boolean;
     serviceChanged: boolean;
+    removalChanged?: boolean;
   };
   pushPayload: {
     title: string;
@@ -207,6 +219,14 @@ export function parseAppointmentEditInput(
     serviceId = parsedServiceId;
   }
 
+  let includeRemoval: boolean | undefined;
+  if (record.includeRemoval !== undefined && record.includeRemoval !== null) {
+    if (typeof record.includeRemoval !== "boolean") {
+      return { error: "Opção de remoção inválida.", status: 400 };
+    }
+    includeRemoval = record.includeRemoval;
+  }
+
   return {
     input: {
       id,
@@ -214,6 +234,7 @@ export function parseAppointmentEditInput(
       date,
       time,
       serviceId,
+      ...(includeRemoval !== undefined ? { includeRemoval } : {}),
     },
   };
 }
@@ -256,7 +277,17 @@ export async function executeAppointmentEdit(
     nextService = foundService;
   }
 
-  if (!dateTimeChanged && !serviceChanged) {
+  const currentHasRemoval = hasRemovalAddon(appointment.serviceName);
+  const targetBaseName = nextService
+    ? nextService.name
+    : stripRemovalSuffix(appointment.serviceName);
+  const targetIncludeRemoval =
+    input.includeRemoval !== undefined
+      ? input.includeRemoval && !isRemovalServiceName(targetBaseName)
+      : currentHasRemoval && !isRemovalServiceName(targetBaseName);
+  const removalChanged = targetIncludeRemoval !== currentHasRemoval;
+
+  if (!dateTimeChanged && !serviceChanged && !removalChanged) {
     return {
       error: "Altere o procedimento, a data ou o horário para salvar.",
       status: 400,
@@ -344,10 +375,38 @@ export async function executeAppointmentEdit(
   };
 
   if (serviceChanged && nextService) {
+    const removalPrice = targetIncludeRemoval
+      ? (await tx.findRemovalAddonPrice?.()) ?? DEFAULT_REMOVAL_PRICE
+      : 0;
     updateData.serviceId = nextService.id;
-    updateData.serviceName = nextService.name;
-    updateData.price = nextService.price;
+    updateData.serviceName = formatServiceNameWithRemoval(
+      nextService.name,
+      targetIncludeRemoval
+    );
+    updateData.price = calculateTotalWithRemoval(
+      nextService.price,
+      targetIncludeRemoval,
+      removalPrice,
+      nextService.name
+    );
     updateData.duration = nextService.duration;
+  } else if (removalChanged) {
+    const removalPrice =
+      (await tx.findRemovalAddonPrice?.()) ?? DEFAULT_REMOVAL_PRICE;
+    const basePrice = currentHasRemoval
+      ? Math.max(0, roundCurrency(appointment.price - removalPrice))
+      : appointment.price;
+
+    updateData.serviceName = formatServiceNameWithRemoval(
+      targetBaseName,
+      targetIncludeRemoval
+    );
+    updateData.price = calculateTotalWithRemoval(
+      basePrice,
+      targetIncludeRemoval,
+      removalPrice,
+      targetBaseName
+    );
   }
 
   const updated = await tx.updateAppointment(appointment.id, updateData);
@@ -359,11 +418,13 @@ export async function executeAppointmentEdit(
   let pushTitle: string;
   let pushBody: string;
 
-  if (serviceChanged && dateTimeChanged) {
+  const procedureUpdated = serviceChanged || removalChanged;
+
+  if (procedureUpdated && dateTimeChanged) {
     eventMessage = `📅 *Agendamento alterado pela cliente*\nCliente: ${appointment.clientName}\nProcedimento: ${appointment.serviceName} → ${updated.serviceName} (${formatCurrencyBR(updated.price)})\nDe: ${oldDateBR} às ${appointment.time}\nPara: ${newDateBR} às ${updated.time}`;
     pushTitle = "Agendamento alterado";
     pushBody = `${updated.clientName} alterou para ${updated.serviceName} em ${newDateBR} às ${updated.time}.`;
-  } else if (serviceChanged) {
+  } else if (procedureUpdated) {
     eventMessage = `✨ *Procedimento alterado pela cliente*\nCliente: ${appointment.clientName}\nDe: ${appointment.serviceName} (${formatCurrencyBR(appointment.price)})\nPara: ${updated.serviceName} (${formatCurrencyBR(updated.price)})\nData: ${newDateBR} às ${updated.time}`;
     pushTitle = "Procedimento alterado";
     pushBody = `${updated.clientName} trocou o procedimento de ${appointment.serviceName} para ${updated.serviceName} (${newDateBR} às ${updated.time}).`;
@@ -389,6 +450,7 @@ export async function executeAppointmentEdit(
     changes: {
       dateTimeChanged,
       serviceChanged,
+      ...(removalChanged ? { removalChanged: true } : {}),
     },
     pushPayload: {
       title: pushTitle,
@@ -434,12 +496,15 @@ export function hasAppointmentEditChanges(params: {
     date: string;
     time: string;
     serviceId?: number | null;
+    serviceName?: string;
   };
   editDate: string;
   editTime: string;
   editServiceId: string;
+  editIncludeRemoval?: boolean;
 }): boolean {
-  const { appointment, editDate, editTime, editServiceId } = params;
+  const { appointment, editDate, editTime, editServiceId, editIncludeRemoval } =
+    params;
   if (!editDate || !editTime) return false;
 
   const dateTimeChanged =
@@ -448,6 +513,9 @@ export function hasAppointmentEditChanges(params: {
   const serviceChanged = Boolean(
     parsedServiceId !== null && parsedServiceId !== (appointment.serviceId ?? null)
   );
+  const removalChanged =
+    typeof editIncludeRemoval === "boolean" &&
+    editIncludeRemoval !== hasRemovalAddon(appointment.serviceName);
 
-  return dateTimeChanged || serviceChanged;
+  return dateTimeChanged || serviceChanged || removalChanged;
 }

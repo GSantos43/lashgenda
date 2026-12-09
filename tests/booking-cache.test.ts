@@ -75,11 +75,13 @@ test("booking-cache grava, recupera e descarta imagens base64 muito grandes", ()
         config: written.config,
         services: written.services,
         fullDayBlockedDates: written.fullDayBlockedDates,
+        removalAddon: written.removalAddon,
       },
       {
         config: restored.config,
         services: restored.services,
         fullDayBlockedDates: restored.fullDayBlockedDates,
+        removalAddon: restored.removalAddon,
       }
     ),
     true

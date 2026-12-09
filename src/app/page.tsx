@@ -18,6 +18,7 @@ import {
   type HomeLinkItem as LinkItem,
   type HomeStudioConfig as StudioConfig,
 } from "@/lib/home-cache";
+import { writeBookingCache } from "@/lib/booking-cache";
 
 // Palette without beige (#C5A880 removed from button backgrounds):
 // Primary:   #18181B (Dark zinc/charcoal -> Light text #FAF7F2)
@@ -158,7 +159,7 @@ export default function LinktreeHomePage() {
 
     async function loadData() {
       try {
-        const res = await fetch("/api/public", {
+        const res = await fetch("/api/public?scope=home", {
           cache: "no-store",
           signal: controller.signal,
         });
@@ -182,6 +183,23 @@ export default function LinktreeHomePage() {
           setLinks(normalized.links);
         }
         setLoadError(false);
+
+        // Warm up procedures cache (~3 KB) & routes in background so first visit to /agendar or /catalogo is instant
+        router.prefetch("/agendar");
+        router.prefetch("/catalogo");
+        fetch("/api/public?scope=booking", { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((bookingData) => {
+            if (bookingData?.config && Array.isArray(bookingData?.services)) {
+              writeBookingCache({
+                config: bookingData.config,
+                services: bookingData.services,
+                fullDayBlockedDates: bookingData.fullDayBlockedDates,
+                removalAddon: bookingData.removalAddon,
+              });
+            }
+          })
+          .catch(() => {});
       } catch (err) {
         if (cancelled) return;
         console.error("Erro ao carregar Linktree:", err);

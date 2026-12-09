@@ -32,6 +32,11 @@ import {
   acquireWeeklySlotsLock,
   executeWeeklySlotsMutation,
 } from "@/lib/weekly-slots-transaction";
+import { resolveRemovalAddon } from "@/lib/removal-addon";
+import {
+  buildServiceOrderUpdates,
+  parseServiceOrderIds,
+} from "@/lib/service-order";
 
 export interface StoredPasskey {
   id: string;
@@ -1718,6 +1723,42 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, message: "Procedimento removido!" });
     }
 
+    if (action === "reorder_services") {
+      const orderedIds = parseServiceOrderIds(body.orderedIds);
+      if (!orderedIds) {
+        return NextResponse.json(
+          { error: "Lista de ordenação de procedimentos inválida." },
+          { status: 400 }
+        );
+      }
+
+      const updatedServices = await prisma.$transaction(async (tx) => {
+        const existing = await tx.service.findMany({
+          select: { id: true },
+          orderBy: [{ order: "asc" }, { id: "asc" }],
+        });
+        const updates = buildServiceOrderUpdates(
+          orderedIds,
+          existing.map((item) => item.id)
+        );
+        for (const item of updates) {
+          await tx.service.update({
+            where: { id: item.id },
+            data: { order: item.order },
+          });
+        }
+        return tx.service.findMany({
+          orderBy: [{ order: "asc" }, { id: "asc" }],
+        });
+      });
+
+      return NextResponse.json({
+        success: true,
+        services: updatedServices,
+        message: "Ordem do catálogo atualizada!",
+      });
+    }
+
     // Links CRUD
     if (action === "save_link") {
       if (!body.link || typeof body.link !== "object") {
@@ -1834,6 +1875,12 @@ export async function POST(req: NextRequest) {
                 tx.appointment.findUnique({ where: { id } }),
               findServiceById: (id) =>
                 tx.service.findUnique({ where: { id } }),
+              findRemovalAddonPrice: async () => {
+                const allServices = await tx.service.findMany({
+                  select: { id: true, name: true, price: true, active: true },
+                });
+                return resolveRemovalAddon(allServices).price;
+              },
               findConflictingAppointment: ({ excludeId, date, time }) =>
                 tx.appointment.findFirst({
                   where: {
@@ -1873,6 +1920,7 @@ export async function POST(req: NextRequest) {
               clientPhone: body.clientPhone,
               clientAddress: body.clientAddress,
               clientNotes: body.clientNotes,
+              includeRemoval: body.includeRemoval,
             }
           )
         );
@@ -1907,6 +1955,12 @@ export async function POST(req: NextRequest) {
                 acquireAppointmentSlotLock(tx, date, time),
               findServiceById: (id) =>
                 tx.service.findUnique({ where: { id } }),
+              findRemovalAddonPrice: async () => {
+                const allServices = await tx.service.findMany({
+                  select: { id: true, name: true, price: true, active: true },
+                });
+                return resolveRemovalAddon(allServices).price;
+              },
               findConflictingAppointment: ({ date, time }) =>
                 tx.appointment.findFirst({
                   where: {
@@ -1941,6 +1995,8 @@ export async function POST(req: NextRequest) {
               clientPhone: body.clientPhone,
               clientAddress: body.clientAddress,
               clientNotes: body.clientNotes,
+              includeRemoval: body.includeRemoval,
+              price: body.price,
             }
           )
         );

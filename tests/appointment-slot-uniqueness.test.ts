@@ -182,6 +182,34 @@ describe("executeManualAppointmentCreate — bloqueio de horário duplicado", ()
     assert.equal(appointments.length, 2);
     assert.equal(appointments[1].time, "09:00");
   });
+
+  it("persiste valor real customizado no agendamento manual sem sobrescrever com preço do catálogo", async () => {
+    const { tx, appointments } = setupManualTx([]);
+
+    const res = await executeManualAppointmentCreate(tx, {
+      serviceId: 1,
+      price: "65,50",
+      date: "2026-12-20",
+      time: "17:00",
+      clientName: "Ketellen",
+      clientPhone: "77988881111",
+    });
+
+    assert.deepEqual(res, { ok: true });
+    assert.equal(appointments.length, 1);
+    assert.equal(appointments[0].price, 65.5);
+
+    const invalid = await executeManualAppointmentCreate(tx, {
+      serviceId: 1,
+      price: "-10",
+      date: "2026-12-20",
+      time: "18:00",
+      clientName: "Ana",
+      clientPhone: "77988882222",
+    });
+    assert.ok("error" in invalid);
+    assert.equal(invalid.status, 400);
+  });
 });
 
 describe("executeAppointmentStatusUpdate — bloqueio ao reativar horário ocupado", () => {
