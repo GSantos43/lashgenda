@@ -69,21 +69,21 @@ const WEEKDAYS_FULL_PT = [
   "Sábado",
 ];
 
-const WEEKDAYS_PILL_PT = [
-  { day: 1, label: "Seg" },
-  { day: 2, label: "Ter" },
-  { day: 3, label: "Qua" },
-  { day: 4, label: "Qui" },
-  { day: 5, label: "Sex" },
-  { day: 6, label: "Sáb" },
-  { day: 0, label: "Dom" },
+const WEEKDAY_SELECT_OPTIONS = [
+  { value: "1", label: "Segunda-feira" },
+  { value: "2", label: "Terça-feira" },
+  { value: "3", label: "Quarta-feira" },
+  { value: "4", label: "Quinta-feira" },
+  { value: "5", label: "Sexta-feira" },
+  { value: "6", label: "Sábado" },
+  { value: "0", label: "Domingo" },
 ];
 
 const PERIOD_OPTIONS: Array<{
   id: AvailabilityPeriodOfDay;
   label: string;
 }> = [
-  { id: "todos", label: "Todos" },
+  { id: "todos", label: "Todos os turnos" },
   { id: "manha", label: "Manhã" },
   { id: "tarde", label: "Tarde" },
   { id: "noite", label: "Noite" },
@@ -164,7 +164,7 @@ export function AdminAvailableSlotsTab({
   const [selectedDate, setSelectedDate] = useState<string>(
     initialDate || effectiveToday
   );
-  const [selectedWeekdays, setSelectedWeekdays] = useState<number[]>([]);
+  const [selectedWeekday, setSelectedWeekday] = useState<string>("todos");
   const [periodOfDay, setPeriodOfDay] =
     useState<AvailabilityPeriodOfDay>("todos");
   const [sortBy, setSortBy] = useState<AvailabilitySortOption>("date_asc");
@@ -201,7 +201,10 @@ export function AdminAvailableSlotsTab({
         todayStr: effectiveToday,
         currentTimeStr,
         periodOfDay,
-        selectedWeekdays: scope === "dia" ? [] : selectedWeekdays,
+        selectedWeekdays:
+          scope === "dia" || selectedWeekday === "todos"
+            ? []
+            : [Number(selectedWeekday)],
         onlyAvailableDays: scope === "dia" ? false : onlyAvailableDays,
         sortBy: scope === "dia" ? "date_asc" : sortBy,
       }),
@@ -215,7 +218,7 @@ export function AdminAvailableSlotsTab({
       effectiveToday,
       currentTimeStr,
       periodOfDay,
-      selectedWeekdays,
+      selectedWeekday,
       onlyAvailableDays,
       sortBy,
       scope,
@@ -237,20 +240,12 @@ export function AdminAvailableSlotsTab({
   const hasCustomFilters =
     periodOfDay !== "todos" ||
     (scope !== "dia" &&
-      (selectedWeekdays.length > 0 ||
+      (selectedWeekday !== "todos" ||
         sortBy !== "date_asc" ||
         !onlyAvailableDays));
 
-  const toggleWeekday = (weekday: number) => {
-    setSelectedWeekdays((prev) =>
-      prev.includes(weekday)
-        ? prev.filter((item) => item !== weekday)
-        : [...prev, weekday]
-    );
-  };
-
   const resetFilters = () => {
-    setSelectedWeekdays([]);
+    setSelectedWeekday("todos");
     setPeriodOfDay("todos");
     setSortBy("date_asc");
     setOnlyAvailableDays(true);
@@ -429,110 +424,92 @@ export function AdminAvailableSlotsTab({
           </div>
         )}
 
-        {/* Turno Filter */}
-        <div className="space-y-1.5">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-[#78716C] block">
-            Período do dia
-          </span>
-          <div className="grid grid-cols-4 gap-1.5">
-            {PERIOD_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setPeriodOfDay(opt.id)}
-                className={`py-2 px-2 rounded-xl text-[11px] font-bold border smooth-press cursor-pointer transition ${
-                  periodOfDay === opt.id
-                    ? "bg-[#141519] text-white border-[#141519] shadow-2xs"
-                    : "bg-[#FAF8F5] text-[#57534E] border-[#E5E0D8] hover:bg-[#F4F1EC]"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+        {/* Period & Weekday Selects */}
+        <div
+          className={`grid gap-2.5 ${
+            scope !== "dia" ? "grid-cols-2" : "grid-cols-1"
+          }`}
+        >
+          <div>
+            <label
+              htmlFor="horarios-period-filter"
+              className="text-[10px] font-bold uppercase tracking-wider text-[#78716C] block mb-1"
+            >
+              Período do dia
+            </label>
+            <select
+              id="horarios-period-filter"
+              value={periodOfDay}
+              onChange={(e) =>
+                setPeriodOfDay(e.target.value as AvailabilityPeriodOfDay)
+              }
+              className="w-full px-3 py-2.5 rounded-xl bg-[#FAF8F5] border border-[#E5E0D8] text-xs font-bold text-[#111111] cursor-pointer"
+            >
+              {PERIOD_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
+
+          {scope !== "dia" && (
+            <div>
+              <label
+                htmlFor="horarios-weekday-filter"
+                className="text-[10px] font-bold uppercase tracking-wider text-[#78716C] block mb-1"
+              >
+                Dia da semana
+              </label>
+              <select
+                id="horarios-weekday-filter"
+                value={selectedWeekday}
+                onChange={(e) => setSelectedWeekday(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl bg-[#FAF8F5] border border-[#E5E0D8] text-xs font-bold text-[#111111] cursor-pointer"
+              >
+                <option value="todos">Todos os dias</option>
+                {WEEKDAY_SELECT_OPTIONS.map((wd) => (
+                  <option key={wd.value} value={wd.value}>
+                    {wd.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
-        {/* Multi-day Filters: Weekday pills + Sort + Only Available Toggle */}
+        {/* Multi-day Sort & Only Available Toggle */}
         {scope !== "dia" && (
-          <>
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
-                  Filtrar por dia da semana
-                </span>
-                {selectedWeekdays.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedWeekdays([])}
-                    className="text-[10px] font-extrabold text-[#111111] hover:underline cursor-pointer"
-                  >
-                    Todos os dias
-                  </button>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                <button
-                  type="button"
-                  onClick={() => setSelectedWeekdays([])}
-                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border shrink-0 smooth-press cursor-pointer transition ${
-                    selectedWeekdays.length === 0
-                      ? "bg-[#141519] text-white border-[#141519]"
-                      : "bg-[#FAF8F5] text-[#57534E] border-[#E5E0D8] hover:bg-[#F4F1EC]"
-                  }`}
-                >
-                  Todos
-                </button>
-                {WEEKDAYS_PILL_PT.map((wd) => {
-                  const active = selectedWeekdays.includes(wd.day);
-                  return (
-                    <button
-                      key={wd.day}
-                      type="button"
-                      onClick={() => toggleWeekday(wd.day)}
-                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border shrink-0 smooth-press cursor-pointer transition ${
-                        active
-                          ? "bg-[#141519] text-white border-[#141519]"
-                          : "bg-[#FAF8F5] text-[#57534E] border-[#E5E0D8] hover:bg-[#F4F1EC]"
-                      }`}
-                    >
-                      {wd.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="pt-2.5 border-t border-[#F0ECE6] flex items-center gap-2">
-              <div className="relative flex-1 min-w-0">
-                <ArrowUpDown className="w-3.5 h-3.5 text-[#78716C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <select
-                  aria-label="Ordenar dias"
-                  value={sortBy}
-                  onChange={(e) =>
-                    setSortBy(e.target.value as AvailabilitySortOption)
-                  }
-                  className="w-full pl-8 pr-3 py-2 rounded-xl bg-[#FAF8F5] border border-[#E5E0D8] text-[11px] font-bold text-[#111111] cursor-pointer"
-                >
-                  <option value="date_asc">Ordenar: Dias mais próximos</option>
-                  <option value="date_desc">Ordenar: Dias mais distantes</option>
-                  <option value="slots_desc">Ordenar: Mais horários livres</option>
-                  <option value="slots_asc">Ordenar: Menos horários livres</option>
-                </select>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setOnlyAvailableDays((prev) => !prev)}
-                className={`px-3 py-2 rounded-xl text-[11px] font-bold border shrink-0 smooth-press cursor-pointer transition ${
-                  onlyAvailableDays
-                    ? "bg-[#141519] text-white border-[#141519]"
-                    : "bg-[#FAF8F5] text-[#57534E] border-[#E5E0D8] hover:bg-[#F4F1EC]"
-                }`}
+          <div className="pt-2.5 border-t border-[#F0ECE6] flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#78716C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <select
+                aria-label="Ordenar dias"
+                value={sortBy}
+                onChange={(e) =>
+                  setSortBy(e.target.value as AvailabilitySortOption)
+                }
+                className="w-full pl-8 pr-3 py-2 rounded-xl bg-[#FAF8F5] border border-[#E5E0D8] text-[11px] font-bold text-[#111111] cursor-pointer"
               >
-                Só com vagas
-              </button>
+                <option value="date_asc">Ordenar: Dias mais próximos</option>
+                <option value="date_desc">Ordenar: Dias mais distantes</option>
+                <option value="slots_desc">Ordenar: Mais horários livres</option>
+                <option value="slots_asc">Ordenar: Menos horários livres</option>
+              </select>
             </div>
-          </>
+
+            <button
+              type="button"
+              onClick={() => setOnlyAvailableDays((prev) => !prev)}
+              className={`px-3 py-2 rounded-xl text-[11px] font-bold border shrink-0 smooth-press cursor-pointer transition ${
+                onlyAvailableDays
+                  ? "bg-[#141519] text-white border-[#141519]"
+                  : "bg-[#FAF8F5] text-[#57534E] border-[#E5E0D8] hover:bg-[#F4F1EC]"
+              }`}
+            >
+              Só com vagas
+            </button>
+          </div>
         )}
       </section>
 
