@@ -147,7 +147,7 @@ export function NavigationLoader({ children }: { children: ReactNode }) {
         }`}
       >
         <div
-          className={`mt-3 flex items-center gap-2 rounded-full bg-[#141519] px-3.5 py-2 text-[11px] font-extrabold tracking-wide text-white shadow-[0_12px_28px_rgba(20,21,25,0.28)] transition-all duration-300 ease-out ${
+          className={`mt-3 flex items-center gap-2 rounded-full bg-[#141519] dark:bg-[#242220] dark:border dark:border-[#3A3531] px-3.5 py-2 text-[11px] font-extrabold tracking-wide text-white dark:text-[#F4F0EA] shadow-[0_12px_28px_rgba(20,21,25,0.28)] transition-all duration-300 ease-out ${
             isLoading && !isLeaving
               ? "translate-y-0 opacity-100"
               : "-translate-y-16 opacity-0"

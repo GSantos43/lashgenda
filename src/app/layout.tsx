@@ -2,6 +2,8 @@ import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans, Geist_Mono } from "next/font/google";
 import { Suspense } from "react";
 import { NavigationLoader } from "@/components/NavigationLoader";
+import { ThemeProvider } from "@/components/ThemeProvider";
+import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import "./globals.css";
 
 const jakartaSans = Plus_Jakarta_Sans({
@@ -47,11 +49,17 @@ export default function RootLayout({
   return (
     <html
       lang="pt-BR"
+      suppressHydrationWarning
       className={`${jakartaSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col bg-[#FAF8F5] text-[#111111] selection:bg-[#EADCE0] selection:text-[#111111]">
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body className="min-h-full flex flex-col bg-[#FAF8F5] text-[#111111] selection:bg-[#EADCE0] selection:text-[#111111] dark:selection:bg-[#533841] dark:selection:text-[#FAF7F2]">
         <Suspense fallback={children}>
-          <NavigationLoader>{children}</NavigationLoader>
+          <ThemeProvider>
+            <NavigationLoader>{children}</NavigationLoader>
+          </ThemeProvider>
         </Suspense>
       </body>
     </html>

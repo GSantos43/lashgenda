@@ -284,7 +284,7 @@ function ImageCropStage({
             width: CROP_VIEWPORT_SIZE + 32,
             height: CROP_VIEWPORT_SIZE + 32,
           }}
-          className={`relative rounded-[22px] bg-[#141519] overflow-hidden touch-none select-none flex items-center justify-center ${
+          className={`relative rounded-[22px] bg-[#141519] dark:bg-[#0B0B0C] dark:border dark:border-[#2C2926] overflow-hidden touch-none select-none flex items-center justify-center ${
             isDragging ? "cursor-grabbing" : "cursor-grab"
           }`}
         >
@@ -384,7 +384,7 @@ function ImageCropStage({
             disabled={!naturalSize}
             value={zoom}
             onChange={(e) => updateZoom(Number(e.target.value))}
-            className="flex-1 accent-[#141519] cursor-pointer h-2"
+            className="flex-1 accent-[#141519] dark:accent-[#C5A880] cursor-pointer h-2"
           />
 
           <button

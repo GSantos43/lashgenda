@@ -52,6 +52,7 @@ import {
   type CropMaskShape,
 } from "@/components/ImageCropModal";
 import { PushNotificationsControl } from "@/components/PushNotificationsControl";
+import { ThemeToggleCard } from "@/components/ThemeToggleCard";
 import { useNavigationLoader } from "@/components/NavigationLoader";
 import {
   isActiveAppointmentStatus,
@@ -570,21 +571,38 @@ export default function AdminDashboardPage() {
     const colorProgress = Math.pow(normalizedColorRatio, 2.2);
 
     const isReadyToReload = rawRatio >= 1 || refreshing;
+    const isDarkTheme = document.documentElement.classList.contains("dark");
 
-    // Interpolate background from pure white (255, 255, 255) to black (#141519 -> 20, 21, 25)
-    const bgR = Math.round(255 - (255 - 20) * colorProgress);
-    const bgG = Math.round(255 - (255 - 21) * colorProgress);
-    const bgB = Math.round(255 - (255 - 25) * colorProgress);
+    // Interpolate pull indicator harmoniously for light or dark theme
+    const bgR = isDarkTheme
+      ? Math.round(26 + (244 - 26) * colorProgress)
+      : Math.round(255 - (255 - 20) * colorProgress);
+    const bgG = isDarkTheme
+      ? Math.round(24 + (240 - 24) * colorProgress)
+      : Math.round(255 - (255 - 21) * colorProgress);
+    const bgB = isDarkTheme
+      ? Math.round(23 + (234 - 23) * colorProgress)
+      : Math.round(255 - (255 - 25) * colorProgress);
 
-    // Interpolate border from #E5E0D8 (229, 224, 216) to #141519 (20, 21, 25)
-    const bdR = Math.round(229 - (229 - 20) * colorProgress);
-    const bdG = Math.round(224 - (224 - 21) * colorProgress);
-    const bdB = Math.round(216 - (216 - 25) * colorProgress);
+    const bdR = isDarkTheme
+      ? Math.round(54 + (244 - 54) * colorProgress)
+      : Math.round(229 - (229 - 20) * colorProgress);
+    const bdG = isDarkTheme
+      ? Math.round(50 + (240 - 50) * colorProgress)
+      : Math.round(224 - (224 - 21) * colorProgress);
+    const bdB = isDarkTheme
+      ? Math.round(46 + (234 - 46) * colorProgress)
+      : Math.round(216 - (216 - 25) * colorProgress);
 
-    // Interpolate icon color from dark charcoal (45, 43, 42) when background is white -> to pure white (255, 255, 255) as background turns black
-    const fgR = Math.round(45 + (255 - 45) * colorProgress);
-    const fgG = Math.round(43 + (255 - 43) * colorProgress);
-    const fgB = Math.round(42 + (255 - 42) * colorProgress);
+    const fgR = isDarkTheme
+      ? Math.round(244 - (244 - 20) * colorProgress)
+      : Math.round(45 + (255 - 45) * colorProgress);
+    const fgG = isDarkTheme
+      ? Math.round(240 - (240 - 21) * colorProgress)
+      : Math.round(43 + (255 - 43) * colorProgress);
+    const fgB = isDarkTheme
+      ? Math.round(234 - (234 - 25) * colorProgress)
+      : Math.round(42 + (255 - 42) * colorProgress);
 
     spacer.style.transition = animateTransition
       ? "height 300ms cubic-bezier(0.22, 1, 0.36, 1)"
@@ -2824,7 +2842,7 @@ export default function AdminDashboardPage() {
             className={`fixed bottom-24 left-1/2 z-50 text-white font-bold text-xs px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2 max-w-[92vw] animate-toast ${
               toastTone === "error"
                 ? "bg-[#7F1D1D] border border-red-400/30 whitespace-normal"
-                : "bg-[#0F1115] whitespace-nowrap w-max"
+                : "bg-[#0F1115] dark:bg-[#242220] dark:text-[#F4F0EA] dark:border dark:border-[#3A3531] whitespace-nowrap w-max"
             }`}
           >
             {toastTone === "error" ? (
@@ -2885,7 +2903,7 @@ export default function AdminDashboardPage() {
 
               {/* Status Cards Grid */}
               <section className="grid grid-cols-2 gap-2.5 animate-card">
-                <div className="p-4 rounded-[22px] bg-[#141519] text-white space-y-1.5">
+                <div className="p-4 rounded-[22px] bg-[#141519] dark:bg-[#0E0D0C] dark:border dark:border-[#2C2926] text-white dark:text-[#F4F0EA] space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-[#A1A1AA]">
                       PROVEDOR SMTP
@@ -3219,7 +3237,7 @@ export default function AdminDashboardPage() {
                       Sua Conta de SuperAdmin
                     </h3>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full bg-[#141519] text-[#10B981] text-[10px] font-bold">
+                  <span className="px-2.5 py-1 rounded-full bg-[#141519] dark:bg-[#0E0D0C] dark:border dark:border-[#2C2926] text-[#10B981] text-[10px] font-bold">
                     @{config.superAdminUsername || "fr4nce"}
                   </span>
                 </div>
@@ -3592,6 +3610,8 @@ export default function AdminDashboardPage() {
                 </h2>
               </div>
 
+              <ThemeToggleCard animationDelay="40ms" />
+
               <section className="p-5 rounded-[24px] bg-white border border-[#EFECE6] space-y-3.5 animate-card">
                 <h3 className="text-sm font-extrabold text-[#111111]">
                   Identidade da Instância (Cliente)
@@ -3779,7 +3799,7 @@ export default function AdminDashboardPage() {
           className={`fixed bottom-24 left-1/2 z-50 text-white font-bold text-xs px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2 max-w-[92vw] animate-toast ${
             toastTone === "error"
               ? "bg-[#7F1D1D] border border-red-400/30 whitespace-normal"
-              : "bg-[#0F1115] whitespace-nowrap w-max"
+              : "bg-[#0F1115] dark:bg-[#242220] dark:text-[#F4F0EA] dark:border dark:border-[#3A3531] whitespace-nowrap w-max"
           }`}
         >
           {toastTone === "error" ? (
@@ -3945,7 +3965,7 @@ export default function AdminDashboardPage() {
               <div className="overflow-hidden">
                 {isRefreshingPull ? (
                   homeDisplayMode === "clientes" ? (
-                    <section className="px-5 py-5 rounded-[24px] bg-[#141519] shadow-[0_4px_20px_rgba(0,0,0,0.06)] flex flex-col justify-center gap-2.5 animate-pulse">
+                    <section className="px-5 py-5 rounded-[24px] bg-[#141519] dark:bg-[#0E0D0C] dark:border dark:border-[#2C2926] shadow-[0_4px_20px_rgba(0,0,0,0.06)] flex flex-col justify-center gap-2.5 animate-pulse">
                       <div className="h-3 w-28 rounded bg-white/15" />
                       <div className="flex items-center gap-2">
                         <div className="h-6 w-8 rounded bg-[#10B981]/30" />
@@ -3962,7 +3982,7 @@ export default function AdminDashboardPage() {
                         {Array.from({ length: 3 }).map((_, i) => (
                           <div
                             key={i}
-                            className="p-3.5 rounded-[20px] bg-[#141519] flex flex-col justify-between min-h-[108px]"
+                            className="p-3.5 rounded-[20px] bg-[#141519] dark:bg-[#0E0D0C] dark:border dark:border-[#2C2926] flex flex-col justify-between min-h-[108px]"
                           >
                             <div className="h-2.5 w-14 rounded bg-white/15" />
                             <div className="h-5 w-16 rounded bg-white/25 my-1" />
@@ -3973,7 +3993,7 @@ export default function AdminDashboardPage() {
                     </section>
                   )
                 ) : homeDisplayMode === "clientes" ? (
-                  <section className="px-5 py-5 rounded-[24px] bg-[#141519] text-white shadow-[0_4px_20px_rgba(0,0,0,0.06)] flex flex-col justify-center gap-2.5 smooth-card">
+                  <section className="px-5 py-5 rounded-[24px] bg-[#141519] dark:bg-[#0E0D0C] dark:border dark:border-[#2C2926] text-white dark:text-[#F4F0EA] shadow-[0_4px_20px_rgba(0,0,0,0.06)] flex flex-col justify-center gap-2.5 smooth-card">
                     <span className="block text-[11px] font-extrabold uppercase tracking-[0.1em] text-[#A1A1AA] leading-none">
                       RESUMO DE HOJE
                     </span>
@@ -4001,7 +4021,7 @@ export default function AdminDashboardPage() {
 
                     <div className="grid grid-cols-3 gap-2.5">
                       {/* Box 1: Recebido */}
-                      <div className="p-3.5 rounded-[20px] bg-[#141519] text-white flex flex-col justify-between min-h-[108px] smooth-press">
+                      <div className="p-3.5 rounded-[20px] bg-[#141519] dark:bg-[#0E0D0C] dark:border dark:border-[#2C2926] text-white dark:text-[#F4F0EA] flex flex-col justify-between min-h-[108px] smooth-press">
                         <span className="text-[11px] font-medium text-[#A1A1AA]">
                           Recebido
                         </span>
@@ -4016,7 +4036,7 @@ export default function AdminDashboardPage() {
                       </div>
 
                       {/* Box 2: A Receber */}
-                      <div className="p-3.5 rounded-[20px] bg-[#141519] text-white flex flex-col justify-between min-h-[108px] smooth-press">
+                      <div className="p-3.5 rounded-[20px] bg-[#141519] dark:bg-[#0E0D0C] dark:border dark:border-[#2C2926] text-white dark:text-[#F4F0EA] flex flex-col justify-between min-h-[108px] smooth-press">
                         <span className="text-[11px] font-medium text-[#A1A1AA]">
                           A Receber
                         </span>
@@ -4031,7 +4051,7 @@ export default function AdminDashboardPage() {
                       </div>
 
                       {/* Box 3: Previsão Dia */}
-                      <div className="p-3.5 rounded-[20px] bg-[#141519] text-white flex flex-col justify-between min-h-[108px] smooth-press">
+                      <div className="p-3.5 rounded-[20px] bg-[#141519] dark:bg-[#0E0D0C] dark:border dark:border-[#2C2926] text-white dark:text-[#F4F0EA] flex flex-col justify-between min-h-[108px] smooth-press">
                         <span className="text-[11px] font-medium text-[#A1A1AA]">
                           Previsão Dia
                         </span>
@@ -5136,7 +5156,7 @@ export default function AdminDashboardPage() {
                           }`}
                         >
                           <span className="block text-xs font-extrabold">{weekday}</span>
-                          <span className={`block mt-0.5 text-[10px] font-semibold ${isSelected ? "text-white/70" : "text-[#78716C]"}`}>
+                          <span className={`block mt-0.5 text-[10px] font-semibold ${isSelected ? "text-white/70 dark:text-[#141519]/70" : "text-[#78716C]"}`}>
                             {daySlots.length === 0
                               ? "Fechado"
                               : `${daySlots.length} horário${daySlots.length === 1 ? "" : "s"}`}
@@ -5653,11 +5673,13 @@ export default function AdminDashboardPage() {
               </div>
 
               {configSubTab === "linktree" && (
-                <section
-                  key="sub-estudio"
-                  className="p-5 rounded-[24px] bg-white shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-3.5 animate-card smooth-card"
-                  style={{ animationDelay: "80ms" }}
-                >
+                <div key="sub-estudio" className="space-y-4">
+                  <ThemeToggleCard animationDelay="60ms" />
+
+                  <section
+                    className="p-5 rounded-[24px] bg-white shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-3.5 animate-card smooth-card"
+                    style={{ animationDelay: "90ms" }}
+                  >
                   <h3 className="text-sm font-extrabold text-[#111111]">
                     Dados do Estúdio
                   </h3>
@@ -5805,7 +5827,8 @@ export default function AdminDashboardPage() {
                     <Save className="w-4 h-4" />
                     <span>Salvar Dados do Estúdio</span>
                   </button>
-                </section>
+                  </section>
+                </div>
               )}
 
               {configSubTab === "financeiro" && (
@@ -5911,7 +5934,7 @@ export default function AdminDashboardPage() {
 
                     {/* Cards: Arrecadado, Restante e Total */}
                     <div className="grid grid-cols-2 gap-2.5">
-                      <div className="p-4 rounded-2xl bg-[#141519] text-white smooth-press">
+                      <div className="p-4 rounded-2xl bg-[#141519] dark:bg-[#0E0D0C] dark:border dark:border-[#2C2926] text-white dark:text-[#F4F0EA] smooth-press">
                         <span className="text-[11px] text-[#A1A1AA]">
                           Arrecadado
                         </span>
@@ -7266,7 +7289,7 @@ export default function AdminDashboardPage() {
                           showToast("Abrindo Uber (endereço copiado!)");
                         }
                       }}
-                      className="py-2 px-2.5 rounded-xl bg-[#111111] hover:bg-zinc-800 text-white font-bold text-[11px] flex items-center justify-center gap-1.5 smooth-press cursor-pointer"
+                      className="py-2 px-2.5 rounded-xl bg-[#111111] dark:bg-[#0E0D0C] hover:bg-zinc-800 dark:hover:bg-[#1E1C1B] dark:border dark:border-[#36322E] text-white dark:text-[#F4F0EA] font-bold text-[11px] flex items-center justify-center gap-1.5 smooth-press cursor-pointer"
                     >
                       <span className="px-1.5 py-0.5 rounded bg-white/15 text-[9px] font-black">
                         Uber
@@ -7317,9 +7340,9 @@ export default function AdminDashboardPage() {
                         window.location.href = url99;
                         showToast("Abrindo 99 com endereço marcado...");
                       }}
-                      className="py-2 px-2.5 rounded-xl bg-[#FFB800] hover:bg-[#F2AE00] text-[#111111] font-extrabold text-[11px] flex items-center justify-center gap-1.5 smooth-press cursor-pointer"
+                      className="py-2 px-2.5 rounded-xl bg-[#FFB800] hover:bg-[#F2AE00] text-[#111111] dark:text-[#111111] font-extrabold text-[11px] flex items-center justify-center gap-1.5 smooth-press cursor-pointer"
                     >
-                      <span className="px-1.5 py-0.5 rounded bg-[#111111] text-[#FFB800] text-[9px] font-black">
+                      <span className="px-1.5 py-0.5 rounded bg-[#111111] dark:bg-[#111111] text-[#FFB800] text-[9px] font-black">
                         99
                       </span>
                       <span>Abrir no 99</span>
@@ -7701,8 +7724,8 @@ export default function AdminDashboardPage() {
                       <span
                         className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
                           manualAppt.includeRemoval
-                            ? "translate-x-[18px]"
-                            : "translate-x-[3px]"
+                            ? "translate-x-[18px] dark:bg-[#141519]"
+                            : "translate-x-[3px] dark:bg-[#F4F0EA]"
                         }`}
                       />
                     </span>

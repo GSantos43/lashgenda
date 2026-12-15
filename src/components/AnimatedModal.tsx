@@ -90,13 +90,13 @@ export function AnimatedModal({
       }}
       className={`fixed inset-0 ${zIndexClass} flex ${
         centerOnMobile ? "items-center" : "items-end sm:items-center"
-      } justify-center p-4 bg-black/45 transition-opacity duration-250 ease-out transform-gpu ${
+      } justify-center p-4 bg-black/45 dark:bg-black/70 transition-opacity duration-250 ease-out transform-gpu ${
         isActive ? "opacity-100" : "opacity-0 pointer-events-none"
       }`}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full ${maxWidthClass} bg-white ${roundedClass} ${paddingClass} space-y-4 shadow-[0_20px_50px_rgba(0,0,0,0.22)] border border-[#EFECE6] transition-[transform,opacity] duration-280 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
+        className={`w-full ${maxWidthClass} bg-white dark:bg-[#211E1C] ${roundedClass} ${paddingClass} space-y-4 shadow-[0_20px_50px_rgba(0,0,0,0.22)] dark:shadow-[0_24px_64px_rgba(0,0,0,0.65)] border border-[#EFECE6] dark:border-[#36322E] transition-[transform,opacity] duration-280 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
           isActive
             ? "opacity-100 translate-y-0 scale-100"
             : "opacity-0 translate-y-6 scale-[0.96] pointer-events-none"

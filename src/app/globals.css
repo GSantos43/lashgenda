@@ -1,8 +1,67 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:is(.dark, .dark *));
+
 :root {
   --background: #FAF8F5;
   --foreground: #111111;
+  --surface: #FFFFFF;
+  --surface-elevated: #FFFFFF;
+  --surface-subtle: #F4F1EC;
+  --surface-muted: #EFECE6;
+  --surface-hover: #EAE5DD;
+  --surface-strong: #E7E2DA;
+  --border-subtle: #EFECE6;
+  --border-default: #E5E0D8;
+  --border-strong: #D6CFC5;
+  --text-primary: #111111;
+  --text-secondary: #78716C;
+  --text-tertiary: #A8A29E;
+  --text-body: #57534E;
+  --blush-surface: #EADCE0;
+  --blush-soft: #FAF4F6;
+  --blush-border: #D8B8C2;
+  --blush-text: #574147;
+  --blush-accent: #9D5C6D;
+  --accent-gold: #C5A880;
+  --cta-bg: #141519;
+  --cta-hover: #27272A;
+  --cta-text: #FFFFFF;
+  --scrollbar-thumb: #D8D1C7;
+  --scrollbar-thumb-hover: #B8AFA3;
+  --scrollbar-thumb-active: #141519;
+}
+
+.dark {
+  --background: #121110;
+  --foreground: #F4F0EA;
+  --surface: #1A1817;
+  --surface-elevated: #211E1C;
+  --surface-subtle: #242220;
+  --surface-muted: #2B2825;
+  --surface-hover: #322E2B;
+  --surface-strong: #3B3632;
+  --border-subtle: #2A2724;
+  --border-default: #36322E;
+  --border-strong: #49433D;
+  --text-primary: #F4F0EA;
+  --text-secondary: #A9A199;
+  --text-tertiary: #7E776F;
+  --text-body: #C9C1B9;
+  --blush-surface: #2F2126;
+  --blush-soft: #241A1E;
+  --blush-border: #553942;
+  --blush-text: #EBC9D3;
+  --blush-accent: #E2B0BE;
+  --accent-gold: #C5A880;
+  --cta-bg: #F4F0EA;
+  --cta-hover: #E5DFD7;
+  --cta-text: #141519;
+  --scrollbar-thumb: #3A3531;
+  --scrollbar-thumb-hover: #534C46;
+  --scrollbar-thumb-active: #C5A880;
+  color-scheme: dark;
+  accent-color: #C5A880;
 }
 
 @theme inline {
@@ -52,7 +111,7 @@ body {
 /* ==================== SOPHISTICATED ULTRA-THIN SCROLLBAR ==================== */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #D6CFC5 transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -72,17 +131,17 @@ body {
 }
 
 *::-webkit-scrollbar-thumb {
-  background-color: #D8D1C7;
+  background-color: var(--scrollbar-thumb);
   border-radius: 9999px;
   transition: background-color 200ms ease;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background-color: #B8AFA3;
+  background-color: var(--scrollbar-thumb-hover);
 }
 
 *::-webkit-scrollbar-thumb:active {
-  background-color: #141519;
+  background-color: var(--scrollbar-thumb-active);
 }
 
 *::-webkit-scrollbar-corner {
@@ -91,7 +150,7 @@ body {
 
 .custom-scrollbar {
   scrollbar-width: thin;
-  scrollbar-color: #D4CCC2 transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 .custom-scrollbar::-webkit-scrollbar {
@@ -112,16 +171,16 @@ body {
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background-color: #D4CCC2;
+  background-color: var(--scrollbar-thumb);
   border-radius: 9999px;
 }
 
 .custom-scrollbar:hover::-webkit-scrollbar-thumb {
-  background-color: #B5ABA0;
+  background-color: var(--scrollbar-thumb-hover);
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb:active {
-  background-color: #141519;
+  background-color: var(--scrollbar-thumb-active);
 }
 
 /* Hide Next.js dev indicator / portal overlay */
@@ -155,6 +214,32 @@ input.bg-\[\#FAF8F5\]:-webkit-autofill:active,
 textarea.bg-\[\#FAF8F5\]:-webkit-autofill {
   -webkit-box-shadow: 0 0 0 1000px #FAF8F5 inset !important;
   box-shadow: 0 0 0 1000px #FAF8F5 inset !important;
+}
+
+.dark input:-webkit-autofill,
+.dark input:-webkit-autofill:hover,
+.dark input:-webkit-autofill:focus,
+.dark input:-webkit-autofill:active,
+.dark textarea:-webkit-autofill,
+.dark textarea:-webkit-autofill:hover,
+.dark textarea:-webkit-autofill:focus,
+.dark textarea:-webkit-autofill:active,
+.dark select:-webkit-autofill,
+.dark select:-webkit-autofill:hover,
+.dark select:-webkit-autofill:focus {
+  -webkit-text-fill-color: #F4F0EA !important;
+  caret-color: #F4F0EA;
+  -webkit-box-shadow: 0 0 0 1000px #242220 inset !important;
+  box-shadow: 0 0 0 1000px #242220 inset !important;
+}
+
+.dark input.bg-\[\#FAF8F5\]:-webkit-autofill,
+.dark input.bg-\[\#FAF8F5\]:-webkit-autofill:hover,
+.dark input.bg-\[\#FAF8F5\]:-webkit-autofill:focus,
+.dark input.bg-\[\#FAF8F5\]:-webkit-autofill:active,
+.dark textarea.bg-\[\#FAF8F5\]:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px #242220 inset !important;
+  box-shadow: 0 0 0 1000px #242220 inset !important;
 }
 
 /* ==================== SMOOTH KEYFRAME ANIMATIONS ==================== */
@@ -295,6 +380,10 @@ textarea.bg-\[\#FAF8F5\]:-webkit-autofill {
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.055);
 }
 
+.dark .smooth-card:hover {
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
+}
+
 .smooth-card:active {
   transform: translateY(0) scale(0.985);
 }
@@ -425,5 +514,298 @@ textarea.bg-\[\#FAF8F5\]:-webkit-autofill {
 @media (prefers-reduced-motion: reduce) {
   .linktree-glow {
     display: none;
+  }
+}
+
+
+/* ==================== HARMONIOUS WARM OBSIDIAN DARK THEME (ADMIN) ==================== */
+/* Uses :where(.dark) inside @layer utilities (specificity 0,1,0) so it cleanly
+   overrides light arbitrary utilities while allowing explicit dark:* utilities
+   (specificity 0,2,0 via @custom-variant) to win wherever needed. */
+@layer utilities {
+  /* Canvas & Elevated Surfaces */
+  :where(.dark) .bg-\[\#FAF8F5\] {
+    background-color: var(--background);
+  }
+  :where(.dark) .bg-\[\#FAF8F5\]\/95 {
+    background-color: rgba(18, 17, 16, 0.92);
+  }
+  :where(.dark) .bg-\[\#FAF7F2\] {
+    background-color: #161414;
+  }
+  :where(.dark) .bg-white {
+    background-color: var(--surface);
+  }
+  :where(.dark) .bg-white\/95 {
+    background-color: rgba(26, 24, 23, 0.94);
+  }
+  :where(.dark) .bg-white\/80 {
+    background-color: rgba(26, 24, 23, 0.78);
+  }
+  :where(.dark) .bg-white\/75 {
+    background-color: rgba(26, 24, 23, 0.72);
+  }
+
+  /* Warm Stone Nested Surfaces, Tracks & Skeletons */
+  :where(.dark) .bg-\[\#F7F5F2\],
+  :where(.dark) .bg-\[\#F4F1EC\],
+  :where(.dark) .bg-\[\#F3EFEA\],
+  :where(.dark) .bg-\[\#F2EFE9\] {
+    background-color: var(--surface-subtle);
+  }
+  :where(.dark) .bg-\[\#EFECE6\],
+  :where(.dark) .bg-\[\#EFEAE3\],
+  :where(.dark) .bg-\[\#EDE8E0\],
+  :where(.dark) .bg-\[\#EAE5DD\],
+  :where(.dark) .bg-\[\#EAE5DF\],
+  :where(.dark) .bg-\[\#EAE4DC\] {
+    background-color: var(--surface-muted);
+  }
+  :where(.dark) .bg-\[\#E8E2D9\],
+  :where(.dark) .bg-\[\#E7E2DA\],
+  :where(.dark) .bg-\[\#E5E0D8\],
+  :where(.dark) .bg-\[\#E5DFD6\],
+  :where(.dark) .bg-\[\#E2DDD5\] {
+    background-color: var(--surface-hover);
+  }
+  :where(.dark) .bg-\[\#D8D1C7\],
+  :where(.dark) .bg-\[\#D6CFC5\] {
+    background-color: var(--surface-strong);
+  }
+
+  /* Interactive Hover Surfaces */
+  :where(.dark) .hover\:bg-white:hover {
+    background-color: var(--surface-elevated);
+  }
+  :where(.dark) .hover\:bg-\[\#FAF8F5\]:hover {
+    background-color: var(--surface-subtle);
+  }
+  :where(.dark) .hover\:bg-\[\#F4F1EC\]:hover,
+  :where(.dark) .hover\:bg-\[\#F3EFEA\]:hover,
+  :where(.dark) .hover\:bg-\[\#EFECE6\]:hover {
+    background-color: var(--surface-muted);
+  }
+  :where(.dark) .hover\:bg-\[\#EAE5DD\]:hover,
+  :where(.dark) .hover\:bg-\[\#EAE4DC\]:hover,
+  :where(.dark) .hover\:bg-\[\#E9E4DD\]:hover,
+  :where(.dark) .hover\:bg-\[\#E8E3DC\]:hover,
+  :where(.dark) .hover\:bg-\[\#E7E2DA\]:hover,
+  :where(.dark) .hover\:bg-\[\#E5E0D8\]:hover,
+  :where(.dark) .hover\:bg-\[\#EBE5DE\]:hover {
+    background-color: var(--surface-hover);
+  }
+  :where(.dark) .hover\:bg-black\/5:hover {
+    background-color: rgba(244, 240, 234, 0.08);
+  }
+  :where(.dark) .hover\:bg-black\/10:hover {
+    background-color: rgba(244, 240, 234, 0.14);
+  }
+
+  /* Hairline & Control Borders */
+  :where(.dark) .border-\[\#EFECE6\],
+  :where(.dark) .border-\[\#F4F1EC\],
+  :where(.dark) .border-\[\#F2EFE9\],
+  :where(.dark) .border-\[\#F0ECE6\],
+  :where(.dark) .border-\[\#ECE7DF\] {
+    border-color: var(--border-subtle);
+  }
+  :where(.dark) .border-\[\#EFECE6\]\/80 {
+    border-color: rgba(42, 39, 36, 0.85);
+  }
+  :where(.dark) .border-\[\#E5E0D8\],
+  :where(.dark) .border-\[\#E8E2D9\],
+  :where(.dark) .border-\[\#E6DFD5\],
+  :where(.dark) .border-\[\#E5DFD5\] {
+    border-color: var(--border-default);
+  }
+  :where(.dark) .border-\[\#E5DFD5\]\/80 {
+    border-color: rgba(54, 50, 46, 0.85);
+  }
+  :where(.dark) .border-\[\#D6CFC5\] {
+    border-color: var(--border-strong);
+  }
+  :where(.dark) .hover\:border-\[\#D6CFC5\]:hover {
+    border-color: var(--border-strong);
+  }
+  :where(.dark) .focus\:border-\[\#111111\]:focus {
+    border-color: var(--accent-gold);
+  }
+  :where(.dark) .border-\[\#141519\] {
+    border-color: var(--cta-bg);
+  }
+  :where(.dark) .ring-\[\#141519\] {
+    --tw-ring-color: var(--cta-bg);
+  }
+
+  /* Typography */
+  :where(.dark) .text-\[\#111111\],
+  :where(.dark) .text-\[\#141519\],
+  :where(.dark) .text-\[\#18181B\] {
+    color: var(--text-primary);
+  }
+  :where(.dark) .text-\[\#57534E\] {
+    color: var(--text-body);
+  }
+  :where(.dark) .text-\[\#78716C\] {
+    color: var(--text-secondary);
+  }
+  :where(.dark) .text-\[\#A8A29E\],
+  :where(.dark) .text-\[\#B8B2A9\],
+  :where(.dark) .text-\[\#C8C3BC\] {
+    color: var(--text-tertiary);
+  }
+  :where(.dark) .hover\:text-\[\#111111\]:hover {
+    color: var(--text-primary);
+  }
+  :where(.dark) .placeholder\:text-\[\#A8A29E\]::placeholder,
+  :where(.dark) .placeholder\:text-\[\#C0B9B0\]::placeholder {
+    color: #6F6861;
+  }
+
+  /* Velvet Dusty Blush Rose Accents */
+  :where(.dark) .bg-\[\#EADCE0\] {
+    background-color: var(--blush-surface);
+  }
+  :where(.dark) .bg-\[\#EADCE0\]\/80 {
+    background-color: rgba(47, 33, 38, 0.85);
+  }
+  :where(.dark) .bg-\[\#EADCE0\]\/70 {
+    background-color: rgba(47, 33, 38, 0.75);
+  }
+  :where(.dark) .bg-\[\#EADCE0\]\/60 {
+    background-color: rgba(47, 33, 38, 0.68);
+  }
+  :where(.dark) .hover\:bg-\[\#EADCE0\]:hover {
+    background-color: #3B282F;
+  }
+  :where(.dark) .hover\:bg-\[\#EADCE0\]\/60:hover,
+  :where(.dark) .hover\:bg-\[\#EADCE0\]\/50:hover {
+    background-color: rgba(59, 40, 47, 0.72);
+  }
+  :where(.dark) .bg-\[\#FAF4F6\] {
+    background-color: var(--blush-soft);
+  }
+  :where(.dark) .bg-\[\#FCEEEF\] {
+    background-color: #2A1F23;
+  }
+  :where(.dark) .bg-\[\#C9B3B9\] {
+    background-color: #463239;
+  }
+  :where(.dark) .bg-\[\#D8C5CA\] {
+    background-color: #3A292F;
+  }
+  :where(.dark) .border-\[\#D8B8C2\] {
+    border-color: var(--blush-border);
+  }
+  :where(.dark) .text-\[\#574147\] {
+    color: var(--blush-text);
+  }
+  :where(.dark) .text-\[\#574147\]\/70 {
+    color: rgba(235, 201, 211, 0.76);
+  }
+  :where(.dark) .text-\[\#4A3E42\] {
+    color: #D2BFC5;
+  }
+  :where(.dark) .text-\[\#7D6B70\] {
+    color: #C7B2B8;
+  }
+  :where(.dark) .text-\[\#9D5C6D\] {
+    color: var(--blush-accent);
+  }
+
+  /* Primary Inverted CTAs & Active Segmented Controls (Obsidian -> Warm Ivory) */
+  :where(.dark) .bg-\[\#141519\],
+  :where(.dark) .bg-\[\#09090B\],
+  :where(.dark) .bg-\[\#0F1115\],
+  :where(.dark) .bg-\[\#111111\] {
+    background-color: var(--cta-bg);
+  }
+  :where(.dark .bg-\[\#141519\], .dark .bg-\[\#09090B\], .dark .bg-\[\#0F1115\], .dark .bg-\[\#111111\]).text-white {
+    color: var(--cta-text);
+  }
+  :where(.dark .bg-\[\#141519\], .dark .bg-\[\#09090B\], .dark .bg-\[\#0F1115\], .dark .bg-\[\#111111\]).hover\:bg-zinc-800:hover {
+    background-color: var(--cta-hover);
+  }
+
+  /* Semantic Emerald Accents */
+  :where(.dark) .bg-\[\#DCFCE7\],
+  :where(.dark) .bg-\[\#D8F3DC\],
+  :where(.dark) .bg-emerald-50,
+  :where(.dark) .bg-emerald-100 {
+    background-color: rgba(16, 185, 129, 0.16);
+  }
+  :where(.dark) .bg-\[\#D8F3DC\]\/70 {
+    background-color: rgba(16, 185, 129, 0.13);
+  }
+  :where(.dark) .border-emerald-200 {
+    border-color: rgba(16, 185, 129, 0.34);
+  }
+  :where(.dark) .text-\[\#059669\],
+  :where(.dark) .text-emerald-600,
+  :where(.dark) .text-emerald-700,
+  :where(.dark) .text-emerald-800 {
+    color: #34D399;
+  }
+
+  /* Semantic Danger / Blocked Accents */
+  :where(.dark) .bg-red-50,
+  :where(.dark) .bg-red-50\/90,
+  :where(.dark) .bg-red-50\/75,
+  :where(.dark) .bg-red-50\/60 {
+    background-color: rgba(239, 68, 68, 0.12);
+  }
+  :where(.dark) .bg-red-100 {
+    background-color: rgba(239, 68, 68, 0.2);
+  }
+  :where(.dark) .hover\:bg-red-50:hover,
+  :where(.dark) .hover\:bg-red-100:hover,
+  :where(.dark) .hover\:bg-red-100\/70:hover,
+  :where(.dark) .hover\:bg-red-100\/60:hover {
+    background-color: rgba(239, 68, 68, 0.24);
+  }
+  :where(.dark) .border-red-100,
+  :where(.dark) .border-red-200,
+  :where(.dark) .border-red-200\/80,
+  :where(.dark) .border-red-200\/70 {
+    border-color: rgba(248, 113, 113, 0.28);
+  }
+  :where(.dark) .text-red-600,
+  :where(.dark) .text-red-700,
+  :where(.dark) .text-red-800 {
+    color: #FCA5A5;
+  }
+  :where(.dark) .text-red-700\/85 {
+    color: rgba(252, 165, 165, 0.85);
+  }
+  :where(.dark) .hover\:text-red-600:hover,
+  :where(.dark) .hover\:text-red-700:hover {
+    color: #FECACA;
+  }
+
+  /* Semantic Amber Accents */
+  :where(.dark) .bg-amber-100 {
+    background-color: rgba(245, 158, 11, 0.16);
+  }
+  :where(.dark) .text-amber-800 {
+    color: #FCD34D;
+  }
+
+  /* Elevated Card Depth & Hairline Separation in Dark Mode */
+  :where(.dark) .shadow-\[0_2px_12px_rgba\(0\,0\,0\,0\.02\)\],
+  :where(.dark) .shadow-\[0_2px_12px_rgba\(0\,0\,0\,0\.025\)\],
+  :where(.dark) .shadow-\[0_2px_12px_rgba\(0\,0\,0\,0\.03\)\],
+  :where(.dark) .shadow-\[0_2px_10px_rgba\(0\,0\,0\,0\.02\)\],
+  :where(.dark) .shadow-\[0_2px_10px_rgba\(0\,0\,0\,0\.025\)\],
+  :where(.dark) .shadow-\[0_2px_10px_rgba\(0\,0\,0\,0\.03\)\],
+  :where(.dark) .shadow-\[0_2px_14px_rgba\(0\,0\,0\,0\.025\)\],
+  :where(.dark) .shadow-\[0_4px_20px_rgba\(0\,0\,0\,0\.02\)\],
+  :where(.dark) .shadow-\[0_4px_20px_rgba\(0\,0\,0\,0\.03\)\] {
+    box-shadow: 0 2px 16px rgba(0, 0, 0, 0.28), inset 0 0 0 1px rgba(244, 240, 234, 0.05);
+  }
+  :where(.dark) .shadow-\[0_-4px_20px_rgba\(0\,0\,0\,0\.03\)\] {
+    box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.45);
+  }
+  :where(.dark) .shadow-\[0_12px_36px_rgba\(0\,0\,0\,0\.06\)\] {
+    box-shadow: 0 16px 44px rgba(0, 0, 0, 0.55);
   }
 }

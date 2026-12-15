@@ -829,7 +829,7 @@ function AtendimentoDetailContent() {
           className={`fixed bottom-8 left-1/2 z-50 font-bold text-xs px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2 max-w-[92vw] animate-toast ${
             toast.isError
               ? "bg-red-700 text-white"
-              : "bg-[#0F1115] text-white whitespace-nowrap w-max"
+              : "bg-[#0F1115] dark:bg-[#242220] dark:border dark:border-[#3A3531] text-white dark:text-[#F4F0EA] whitespace-nowrap w-max"
           }`}
         >
           {toast.isError ? (
@@ -992,10 +992,10 @@ function AtendimentoDetailContent() {
                         onClick={() => setRideMenuOpen((prev) => !prev)}
                         className="px-3 py-2 rounded-xl bg-[#FAF8F5] hover:bg-[#F3EFEA] border border-[#EFECE6] text-[#111111] text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 smooth-press cursor-pointer"
                       >
-                        <span className="px-1.5 py-0.5 rounded bg-[#111111] text-white text-[9px] font-black tracking-tight">
+                        <span className="px-1.5 py-0.5 rounded bg-[#111111] dark:bg-[#0E0D0C] dark:border dark:border-[#36322E] text-white dark:text-[#F4F0EA] text-[9px] font-black tracking-tight">
                           Uber
                         </span>
-                        <span className="px-1.5 py-0.5 rounded bg-[#FFB800] text-[#111111] text-[9px] font-black tracking-tight">
+                        <span className="px-1.5 py-0.5 rounded bg-[#FFB800] text-[#111111] dark:text-[#111111] text-[9px] font-black tracking-tight">
                           99
                         </span>
                         <ChevronDown
@@ -1014,7 +1014,7 @@ function AtendimentoDetailContent() {
                               setRideMenuOpen(false);
                               handleOpenRideApp("uber");
                             }}
-                            className="w-full py-2.5 px-3 rounded-xl bg-[#111111] hover:bg-zinc-800 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-2xs smooth-press cursor-pointer"
+                            className="w-full py-2.5 px-3 rounded-xl bg-[#111111] dark:bg-[#0E0D0C] hover:bg-zinc-800 dark:hover:bg-[#1E1C1B] dark:border dark:border-[#36322E] text-white dark:text-[#F4F0EA] font-bold text-xs flex items-center justify-center gap-2 shadow-2xs smooth-press cursor-pointer"
                           >
                             {openingRideApp === "uber" ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
@@ -1033,12 +1033,12 @@ function AtendimentoDetailContent() {
                               setRideMenuOpen(false);
                               handleOpenRideApp("99");
                             }}
-                            className="w-full py-2.5 px-3 rounded-xl bg-[#FFB800] hover:bg-[#F2AE00] text-[#111111] font-extrabold text-xs flex items-center justify-center gap-2 shadow-2xs smooth-press cursor-pointer"
+                            className="w-full py-2.5 px-3 rounded-xl bg-[#FFB800] hover:bg-[#F2AE00] text-[#111111] dark:text-[#111111] font-extrabold text-xs flex items-center justify-center gap-2 shadow-2xs smooth-press cursor-pointer"
                           >
                             {openingRideApp === "99" ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#111111]" />
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#111111] dark:text-[#111111]" />
                             ) : (
-                              <span className="px-1.5 py-0.5 rounded-md bg-[#111111] text-[#FFB800] text-[10px] font-black tracking-tight">
+                              <span className="px-1.5 py-0.5 rounded-md bg-[#111111] dark:bg-[#111111] text-[#FFB800] text-[10px] font-black tracking-tight">
                                 99
                               </span>
                             )}
@@ -1339,8 +1339,8 @@ function AtendimentoDetailContent() {
                 <span
                   className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
                     effectiveAdminEditIncludeRemoval
-                      ? "translate-x-[18px]"
-                      : "translate-x-[3px]"
+                      ? "translate-x-[18px] dark:bg-[#141519]"
+                      : "translate-x-[3px] dark:bg-[#F4F0EA]"
                   }`}
                 />
               </span>

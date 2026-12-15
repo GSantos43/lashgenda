@@ -173,13 +173,17 @@ export function DatePicker({
           <span className="flex items-center gap-2.5 mx-auto">
             <CalendarIcon
               className={`w-4 h-4 stroke-[2.2] ${
-                hasValidValue ? "text-white" : "text-[#111111]"
+                hasValidValue
+                  ? "text-white dark:text-[#141519]"
+                  : "text-[#111111]"
               }`}
             />
             <span>{label || formatDisplayBR(value)}</span>
             <ChevronDown
               className={`w-4 h-4 stroke-[2.2] ${
-                hasValidValue ? "text-white/80" : "text-[#78716C]"
+                hasValidValue
+                  ? "text-white/80 dark:text-[#141519]/75"
+                  : "text-[#78716C]"
               }`}
             />
           </span>
