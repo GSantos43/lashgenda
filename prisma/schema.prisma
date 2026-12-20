@@ -70,27 +70,85 @@ model Service {
   appointments Appointment[]
 }
 
+model Client {
+  id                        Int            @id @default(autoincrement())
+  phone                     String         @unique // normalized digits e.g. 11988887777
+  name                      String
+  address                   String         @default("")
+  notes                     String         @default("")
+  loyaltyStampsTotal        Int            @default(0)
+  loyaltyCurrentStamps      Int            @default(0)
+  freeMaintenancesAvailable Int            @default(0)
+  freeMaintenancesRedeemed  Int            @default(0)
+  createdAt                 DateTime       @default(now())
+  updatedAt                 DateTime       @updatedAt
+  appointments              Appointment[]
+  loyaltyTokens             LoyaltyToken[]
+  loyaltyEvents             LoyaltyEvent[]
+
+  @@index([name])
+}
+
 model Appointment {
-  id            Int      @id @default(autoincrement())
-  serviceId     Int?
-  service       Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
-  serviceName   String
-  price         Float
-  duration      String   @default("1h 30min")
-  date          String   // YYYY-MM-DD
-  time          String   // HH:mm
-  clientName    String
-  clientPhone   String   // normalized digits e.g. 11988887777
-  clientAddress String   @default("")
-  clientNotes   String   @default("")
-  status        String   @default("agendado") // "agendado", "concluido", "cancelado"
-  cancelReason  String   @default("")
-  canceledBy    String   @default("") // "cliente", "profissional"
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id                         Int            @id @default(autoincrement())
+  serviceId                  Int?
+  service                    Service?       @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  clientId                   Int?
+  client                     Client?        @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  serviceName                String
+  price                      Float
+  duration                   String         @default("1h 30min")
+  date                       String         // YYYY-MM-DD
+  time                       String         // HH:mm
+  clientName                 String
+  clientPhone                String         // normalized digits e.g. 11988887777
+  clientAddress              String         @default("")
+  clientNotes                String         @default("")
+  status                     String         @default("agendado") // "agendado", "concluido", "cancelado"
+  cancelReason               String         @default("")
+  canceledBy                 String         @default("") // "cliente", "profissional"
+  loyaltyFreeMaintenanceUsed Boolean        @default(false)
+  loyaltyTokens              LoyaltyToken[]
+  createdAt                  DateTime       @default(now())
+  updatedAt                  DateTime       @updatedAt
 
   @@index([date, status])
   @@index([clientPhone])
+  @@index([clientId])
+}
+
+model LoyaltyToken {
+  id            Int          @id @default(autoincrement())
+  token         String       @unique
+  clientId      Int
+  client        Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  clientPhone   String       // normalized digits snapshot
+  appointmentId Int?
+  appointment   Appointment? @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
+  serviceName   String       @default("")
+  status        String       @default("pendente") // "pendente", "resgatado", "expirado", "cancelado"
+  expiresAt     DateTime
+  redeemedAt    DateTime?
+  createdAt     DateTime     @default(now())
+
+  @@index([clientId, status])
+  @@index([appointmentId, status])
+}
+
+model LoyaltyEvent {
+  id            Int      @id @default(autoincrement())
+  clientId      Int
+  client        Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  type          String   // "qr_stamp", "manual_add", "manual_remove", "reward_earned", "reward_redeemed"
+  deltaStamps   Int      @default(0)
+  deltaRewards  Int      @default(0)
+  appointmentId Int?
+  tokenId       Int?
+  serviceName   String   @default("")
+  note          String   @default("")
+  createdAt     DateTime @default(now())
+
+  @@index([clientId, createdAt])
 }
 
 model ScheduleBlock {

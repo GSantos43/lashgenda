@@ -5,6 +5,7 @@ export interface FinanceAppointmentLike {
   time?: string;
   status: string;
   price: number;
+  loyaltyFreeMaintenanceUsed?: boolean;
 }
 
 export interface MonthBounds {
@@ -106,13 +107,16 @@ export function calculateFinanceSummary<T extends FinanceAppointmentLike>(params
   const periodAppointments = appointments.filter(
     (a) => a.date >= bounds.start && a.date <= bounds.end
   );
-  const completedAppointments = periodAppointments.filter(
+  const nonPromotionalAppointments = periodAppointments.filter(
+    (a) => !a.loyaltyFreeMaintenanceUsed
+  );
+  const completedAppointments = nonPromotionalAppointments.filter(
     (a) => a.status === "concluido"
   );
-  const scheduledAppointments = periodAppointments.filter(
+  const scheduledAppointments = nonPromotionalAppointments.filter(
     (a) => a.status === "agendado"
   );
-  const billableAppointments = periodAppointments
+  const billableAppointments = nonPromotionalAppointments
     .filter((a) => a.status === "concluido" || a.status === "agendado")
     .sort((a, b) => {
       if (a.date !== b.date) return b.date.localeCompare(a.date);

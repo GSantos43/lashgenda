@@ -21,6 +21,16 @@ describe("admin-navigation — histórico de navegação no painel", () => {
       "catalogo"
     );
 
+    const clientsUrl = buildAdminNavUrl(
+      { ...DEFAULT_ADMIN_NAV_STATE, bottomTab: "clientes" },
+      "admin"
+    );
+    assert.equal(clientsUrl, "/admin?tab=clientes");
+    assert.equal(
+      parseAdminNavFromSearch(clientsUrl.split("?")[1] || "").bottomTab,
+      "clientes"
+    );
+
     const agendaSettingsUrl = buildAdminNavUrl(
       {
         ...DEFAULT_ADMIN_NAV_STATE,

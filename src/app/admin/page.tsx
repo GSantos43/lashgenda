@@ -42,9 +42,24 @@ import {
   Users,
   Activity,
   Database,
+  Gift,
+  QrCode,
 } from "lucide-react";
 import { DatePicker } from "@/components/DatePicker";
 import { AdminAvailableSlotsTab } from "@/components/AdminAvailableSlotsTab";
+import {
+  AdminClientsTab,
+  type AdminClientItem,
+} from "@/components/AdminClientsTab";
+import {
+  LoyaltyQrModal,
+  type LoyaltyTokenDTO,
+} from "@/components/LoyaltyQrModal";
+import { normalizeClientPhone } from "@/lib/loyalty";
+import {
+  isIncompleteCepQuery,
+  searchAddressSuggestions,
+} from "@/lib/geoapify-address";
 import { AnimatedModal } from "@/components/AnimatedModal";
 import { ScrollArea } from "@/components/ScrollArea";
 import {
@@ -66,6 +81,7 @@ import {
 } from "@/lib/finance-summary";
 import { buildAppointmentReminderMessage } from "@/lib/whatsapp-message";
 import { filterAppointmentsByClientName } from "@/lib/agenda-search";
+import { buildMonthlyAgendaView } from "@/lib/monthly-agenda";
 import { clearBookingCache } from "@/lib/booking-cache";
 import {
   assignSequentialOrders,
@@ -175,6 +191,7 @@ interface ServiceItem {
 interface AppointmentItem {
   id: number;
   serviceId: number | null;
+  clientId?: number | null;
   serviceName: string;
   price: number;
   duration: string;
@@ -187,6 +204,8 @@ interface AppointmentItem {
   status: string;
   cancelReason: string;
   canceledBy: string;
+  loyaltyFreeMaintenanceUsed?: boolean;
+  loyaltyToken?: LoyaltyTokenDTO | null;
 }
 
 interface ScheduleBlockItem {
@@ -385,10 +404,8 @@ export default function AdminDashboardPage() {
   const [tickAnimKey, setTickAnimKey] = useState(0);
   const [welcomeDisplayName, setWelcomeDisplayName] = useState("");
 
-  // Bottom Navigation Tab (Início, Catálogo, Agenda, Configurações)
-  const [bottomTab, setBottomTab] = useState<
-    "inicio" | "catalogo" | "agenda" | "configuracoes"
-  >("inicio");
+  // Bottom Navigation Tab (Início, Catálogo, Agenda, Clientes, Configurações)
+  const [bottomTab, setBottomTab] = useState<AdminBottomTab>("inicio");
 
   // Sub-tab inside Configurações
   const [configSubTab, setConfigSubTab] = useState<
@@ -401,6 +418,8 @@ export default function AdminDashboardPage() {
   >("agenda");
   const [agendaMonthYear, setAgendaMonthYear] = useState<string>("");
   const [onlyScheduledDays, setOnlyScheduledDays] = useState<boolean>(false);
+  const [showCompletedInHomeAgenda, setShowCompletedInHomeAgenda] =
+    useState<boolean>(false);
   const [agendaSearchOpen, setAgendaSearchOpen] = useState<boolean>(false);
   const [agendaSearchQuery, setAgendaSearchQuery] = useState<string>("");
   const agendaSearchInputRef = useRef<HTMLInputElement | null>(null);
@@ -413,6 +432,8 @@ export default function AdminDashboardPage() {
   const [blocks, setBlocks] = useState<ScheduleBlockItem[]>([]);
   const [blockedClients, setBlockedClients] = useState<BlockedClientItem[]>([]);
   const [whatsappEvents, setWhatsappEvents] = useState<WhatsappEventItem[]>([]);
+  const [clients, setClients] = useState<AdminClientItem[]>([]);
+  const [activeQrToken, setActiveQrToken] = useState<LoyaltyTokenDTO | null>(null);
 
   // Action loading & toast feedback
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -445,6 +466,8 @@ export default function AdminDashboardPage() {
   const [selectedAppointment, setSelectedAppointment] =
     useState<AppointmentItem | null>(null);
   const [confirmCancelAppointment, setConfirmCancelAppointment] =
+    useState<AppointmentItem | null>(null);
+  const [confirmCompleteAppointment, setConfirmCompleteAppointment] =
     useState<AppointmentItem | null>(null);
 
   // Agenda Filter
@@ -982,6 +1005,7 @@ export default function AdminDashboardPage() {
         setBlocks([]);
         setBlockedClients([]);
         setWhatsappEvents([]);
+        setClients([]);
         weeklySlotsControllerRef.current = null;
         hasSyncedInitialBlockRef.current = false;
         setHasPasskeysConfigured(Boolean(data?.hasPasskeys));
@@ -1051,6 +1075,7 @@ export default function AdminDashboardPage() {
         }
         setBlockedClients(data.blockedClients || []);
         setWhatsappEvents(loadedWhatsappEvents);
+        setClients(data.clients || []);
 
         writeAdminCache({
           role: resolvedRole,
@@ -1095,6 +1120,12 @@ export default function AdminDashboardPage() {
       const savedFilter = localStorage.getItem("lash_agenda_only_scheduled");
       if (savedFilter === "true") {
         setOnlyScheduledDays(true);
+      }
+      const savedShowCompleted = localStorage.getItem(
+        "lash_home_show_completed"
+      );
+      if (savedShowCompleted === "true") {
+        setShowCompletedInHomeAgenda(true);
       }
       const savedHomeMode = localStorage.getItem("lash_home_display_mode");
       if (savedHomeMode === "clientes" || savedHomeMode === "tudo") {
@@ -1285,7 +1316,7 @@ export default function AdminDashboardPage() {
       setLoadingManualGeo(false);
       return;
     }
-    if (q.length < 3) {
+    if (q.length < 3 || isIncompleteCepQuery(q)) {
       setManualGeoSuggestions([]);
       setLoadingManualGeo(false);
       return;
@@ -1295,68 +1326,19 @@ export default function AdminDashboardPage() {
     const timer = setTimeout(async () => {
       try {
         setLoadingManualGeo(true);
-        const apiKey =
-          process.env.NEXT_PUBLIC_GEOAPIFY_KEY ||
-          "3b4d69632b19443ba05956f3a749ebdb";
-        // Scoped strictly to Vitória da Conquista - BA (25km radius around city center -14.8619, -40.8442)
-        const url = `https://api.geoapify.com/v1/geocode/autocomplete?text=${encodeURIComponent(
-          q
-        )}&lang=pt&filter=circle:-40.8442,-14.8619,25000&bias=proximity:-40.8442,-14.8619&limit=6&format=json&apiKey=${apiKey}`;
-
-        const res = await fetch(url, { signal: controller.signal });
-        if (!res.ok) {
-          setManualGeoSuggestions([]);
-          return;
+        const mapped = await searchAddressSuggestions(q, {
+          apiKey: process.env.NEXT_PUBLIC_GEOAPIFY_KEY,
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          setManualGeoSuggestions(mapped);
         }
-        const data = await res.json();
-        const rawList = Array.isArray(data?.results) ? data.results : [];
-        const mapped = rawList
-          .map((item: Record<string, unknown>, idx: number) => {
-            const street = String(
-              item.street || item.name || item.address_line1 || ""
-            ).trim();
-            const suburb = String(
-              item.suburb || item.district || item.quarter || ""
-            ).trim();
-            const city = String(
-              item.city || item.town || item.municipality || ""
-            ).trim();
-            const state = String(item.state_code || item.state || "").trim();
-            const postcode = String(item.postcode || "").trim();
-            const formatted = String(item.formatted || "").trim();
-            const line1 = String(
-              item.address_line1 || street || formatted
-            ).trim();
-            const line2 = String(
-              item.address_line2 ||
-                [suburb, city && state ? `${city} - ${state}` : city, postcode]
-                  .filter(Boolean)
-                  .join(", ")
-            ).trim();
-            const housenumber = item.housenumber
-              ? String(item.housenumber).trim()
-              : undefined;
-
-            return {
-              placeId: String(item.place_id || `${line1}-${idx}`),
-              street: street || line1,
-              suburb,
-              city,
-              state,
-              postcode,
-              line1,
-              line2,
-              formatted: formatted || `${line1}, ${line2}`,
-              housenumber,
-            };
-          })
-          .filter((item: { line1: string }) => Boolean(item.line1));
-
-        setManualGeoSuggestions(mapped);
       } catch {
         // ignore abort errors
       } finally {
-        setLoadingManualGeo(false);
+        if (!controller.signal.aborted) {
+          setLoadingManualGeo(false);
+        }
       }
     }, 280);
 
@@ -1371,6 +1353,18 @@ export default function AdminDashboardPage() {
       const next = !prev;
       try {
         localStorage.setItem("lash_agenda_only_scheduled", String(next));
+      } catch {
+        // ignore localStorage write errors
+      }
+      return next;
+    });
+  };
+
+  const toggleShowCompletedInHomeAgenda = () => {
+    setShowCompletedInHomeAgenda((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("lash_home_show_completed", String(next));
       } catch {
         // ignore localStorage write errors
       }
@@ -2764,25 +2758,41 @@ export default function AdminDashboardPage() {
     (a) => a.status === "agendado"
   );
 
+  const billableCompletedToday = completedToday.filter(
+    (a) => !a.loyaltyFreeMaintenanceUsed
+  );
+  const billableRemainingToday = remainingToday.filter(
+    (a) => !a.loyaltyFreeMaintenanceUsed
+  );
+
   const receivedAmountToday =
     Math.round(
-      completedToday.reduce((acc, cur) => acc + (Number(cur.price) || 0), 0) *
-        100
+      billableCompletedToday.reduce(
+        (acc, cur) => acc + (Number(cur.price) || 0),
+        0
+      ) * 100
     ) / 100;
   const toReceiveAmountToday =
     Math.round(
-      remainingToday.reduce((acc, cur) => acc + (Number(cur.price) || 0), 0) *
-        100
+      billableRemainingToday.reduce(
+        (acc, cur) => acc + (Number(cur.price) || 0),
+        0
+      ) * 100
     ) / 100;
   const forecastAmountToday =
     Math.round((receivedAmountToday + toReceiveAmountToday) * 100) / 100;
 
-  // Group daily appointments by MANHÃ (<= 12:30) and TARDE (> 12:30)
-  const morningAppts = dailyAppointments.filter((a) => {
+  // Filter daily appointments list: completed appointments are hidden unless toggled on
+  const visibleDailyAppointments = showCompletedInHomeAgenda
+    ? dailyAppointments
+    : dailyAppointments.filter((a) => a.status !== "concluido");
+
+  // Group visible daily appointments by MANHÃ (<= 12:30) and TARDE (> 12:30)
+  const morningAppts = visibleDailyAppointments.filter((a) => {
     const [h, m] = a.time.split(":").map(Number);
     return h * 60 + m <= 12 * 60 + 30;
   });
-  const afternoonAppts = dailyAppointments.filter((a) => {
+  const afternoonAppts = visibleDailyAppointments.filter((a) => {
     const [h, m] = a.time.split(":").map(Number);
     return h * 60 + m > 12 * 60 + 30;
   });
@@ -4075,25 +4085,60 @@ export default function AdminDashboardPage() {
               className="mt-6 flex-1 flex flex-col space-y-4 animate-card"
               style={{ animationDelay: "80ms" }}
             >
-              <div className="flex items-center justify-between">
-                <h3 className="text-[17px] font-extrabold text-[#111111] tracking-tight">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[17px] font-extrabold text-[#111111] tracking-tight truncate">
                   Agenda Completa
                 </h3>
 
-                {/* Custom DatePicker Pill */}
-                <DatePicker
-                  variant="pill"
-                  title="Data da Agenda"
-                  value={agendaDate}
-                  label={formatDatePillLabel(agendaDate, todayStr)}
-                  blockedDates={blockedDates}
-                  onChange={(d) =>
-                    navigateAdminView(
-                      { bottomTab: "inicio", agendaDate: d },
-                      { replace: true }
-                    )
-                  }
-                />
+                <div className="flex items-center gap-2 shrink-0">
+                  {/* Toggle Completed Appointments Pill (matching DatePicker pill style) */}
+                  <button
+                    type="button"
+                    aria-pressed={showCompletedInHomeAgenda}
+                    aria-label={
+                      showCompletedInHomeAgenda
+                        ? "Ocultar atendimentos concluídos"
+                        : "Mostrar atendimentos concluídos"
+                    }
+                    title={
+                      showCompletedInHomeAgenda
+                        ? "Ocultar concluídos"
+                        : "Mostrar concluídos"
+                    }
+                    onClick={toggleShowCompletedInHomeAgenda}
+                    className={`px-3 py-2 rounded-full border shadow-2xs text-[12px] font-bold flex items-center gap-1.5 smooth-press cursor-pointer transition ${
+                      showCompletedInHomeAgenda
+                        ? "bg-[#10B981]/15 border-[#10B981]/45 text-[#10B981]"
+                        : "bg-white border-[#E5E0D8] text-[#78716C] hover:bg-[#F4F1EC]"
+                    }`}
+                  >
+                    <Check
+                      className={`w-3.5 h-3.5 stroke-[2.6] ${
+                        showCompletedInHomeAgenda
+                          ? "text-[#10B981]"
+                          : "text-[#78716C]"
+                      }`}
+                    />
+                    {completedToday.length > 0 && (
+                      <span>{completedToday.length}</span>
+                    )}
+                  </button>
+
+                  {/* Custom DatePicker Pill */}
+                  <DatePicker
+                    variant="pill"
+                    title="Data da Agenda"
+                    value={agendaDate}
+                    label={formatDatePillLabel(agendaDate, todayStr)}
+                    blockedDates={blockedDates}
+                    onChange={(d) =>
+                      navigateAdminView(
+                        { bottomTab: "inicio", agendaDate: d },
+                        { replace: true }
+                      )
+                    }
+                  />
+                </div>
               </div>
 
               {!isRefreshingPull && dailyBlocks.length > 0 && (
@@ -4159,6 +4204,27 @@ export default function AdminDashboardPage() {
                     manualmente.
                   </p>
                 </div>
+              ) : visibleDailyAppointments.length === 0 ? (
+                <div className="flex-1 min-h-[150px] p-7 rounded-[24px] bg-white border border-[#EFECE6] flex flex-col items-center justify-center text-center space-y-2.5 shadow-2xs animate-card">
+                  <CheckCircle2 className="w-7 h-7 text-[#10B981]" />
+                  <p className="text-sm font-bold text-[#111111]">
+                    Todos os atendimentos foram concluídos
+                  </p>
+                  <p className="text-xs text-[#78716C]">
+                    {completedToday.length}{" "}
+                    {completedToday.length === 1
+                      ? "atendimento concluído oculto."
+                      : "atendimentos concluídos ocultos."}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={toggleShowCompletedInHomeAgenda}
+                    className="mt-1 px-3.5 py-2 rounded-full bg-[#F4F1EC] hover:bg-[#EAE5DD] text-[#111111] text-[11px] font-extrabold inline-flex items-center gap-1.5 smooth-press cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5 text-[#10B981] stroke-[2.5]" />
+                    <span>Mostrar concluídos</span>
+                  </button>
+                </div>
               ) : (
                 <div className="space-y-5">
                   {/* MANHÃ GROUP */}
@@ -4204,17 +4270,30 @@ export default function AdminDashboardPage() {
                                   </h4>
                                   <p className="text-[12px] font-medium text-[#78716C] truncate mt-0.5">
                                     {appt.serviceName} •{" "}
-                                    {formatBRLCompact(appt.price)}
+                                    {appt.loyaltyFreeMaintenanceUsed
+                                      ? appt.price > 0
+                                        ? `${formatBRLCompact(appt.price)} (Fidelidade)`
+                                        : "Grátis • Cartão Fidelidade"
+                                      : formatBRLCompact(appt.price)}
                                   </p>
                                 </div>
                               </div>
 
-                              {isCompleted && (
-                                <div className="shrink-0">
-                                  <span className="px-3 py-1.5 rounded-full bg-[#F4F1EC] text-[#57534E] text-[11px] font-bold inline-flex items-center gap-1">
-                                    <Check className="w-3 h-3 text-[#10B981] stroke-[2.5]" />
-                                    <span>Concluído</span>
-                                  </span>
+                              {(appt.loyaltyFreeMaintenanceUsed ||
+                                isCompleted) && (
+                                <div className="shrink-0 flex flex-col items-end gap-1.5">
+                                  {appt.loyaltyFreeMaintenanceUsed && (
+                                    <span className="px-2.5 py-1 rounded-full bg-[#C5A880]/20 border border-[#C5A880]/45 text-[#B48A5A] dark:text-[#E5CCA2] text-[10px] font-extrabold uppercase tracking-wide inline-flex items-center gap-1 whitespace-nowrap">
+                                      <Gift className="w-3 h-3 shrink-0" />
+                                      <span>Fidelidade</span>
+                                    </span>
+                                  )}
+                                  {isCompleted && (
+                                    <span className="px-3 py-1.5 rounded-full bg-[#F4F1EC] text-[#57534E] text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap">
+                                      <Check className="w-3 h-3 text-[#10B981] stroke-[2.5]" />
+                                      <span>Concluído</span>
+                                    </span>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -4267,17 +4346,30 @@ export default function AdminDashboardPage() {
                                   </h4>
                                   <p className="text-[12px] font-medium text-[#78716C] truncate mt-0.5">
                                     {appt.serviceName} •{" "}
-                                    {formatBRLCompact(appt.price)}
+                                    {appt.loyaltyFreeMaintenanceUsed
+                                      ? appt.price > 0
+                                        ? `${formatBRLCompact(appt.price)} (Fidelidade)`
+                                        : "Grátis • Cartão Fidelidade"
+                                      : formatBRLCompact(appt.price)}
                                   </p>
                                 </div>
                               </div>
 
-                              {isCompleted && (
-                                <div className="shrink-0">
-                                  <span className="px-3 py-1.5 rounded-full bg-[#F4F1EC] text-[#57534E] text-[11px] font-bold inline-flex items-center gap-1">
-                                    <Check className="w-3 h-3 text-[#10B981] stroke-[2.5]" />
-                                    <span>Concluído</span>
-                                  </span>
+                              {(appt.loyaltyFreeMaintenanceUsed ||
+                                isCompleted) && (
+                                <div className="shrink-0 flex flex-col items-end gap-1.5">
+                                  {appt.loyaltyFreeMaintenanceUsed && (
+                                    <span className="px-2.5 py-1 rounded-full bg-[#C5A880]/20 border border-[#C5A880]/45 text-[#B48A5A] dark:text-[#E5CCA2] text-[10px] font-extrabold uppercase tracking-wide inline-flex items-center gap-1 whitespace-nowrap">
+                                      <Gift className="w-3 h-3 shrink-0" />
+                                      <span>Fidelidade</span>
+                                    </span>
+                                  )}
+                                  {isCompleted && (
+                                    <span className="px-3 py-1.5 rounded-full bg-[#F4F1EC] text-[#57534E] text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap">
+                                      <Check className="w-3 h-3 text-[#10B981] stroke-[2.5]" />
+                                      <span>Concluído</span>
+                                    </span>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -4569,13 +4661,13 @@ export default function AdminDashboardPage() {
                     onClick={toggleOnlyScheduledDays}
                     aria-label={
                       onlyScheduledDays
-                        ? "Exibir todos os dias do mês"
-                        : "Exibir somente dias com procedimento marcado"
+                        ? "Exibir todos os dias restantes do mês"
+                        : "Exibir somente dias com atendimento pendente"
                     }
                     title={
                       onlyScheduledDays
-                        ? "Exibindo apenas dias com procedimento (toque para exibir todo o mês)"
-                        : "Exibindo todo o mês (toque para exibir apenas dias com procedimento)"
+                        ? "Exibindo apenas dias com atendimento pendente (toque para exibir todos os dias restantes)"
+                        : "Exibindo todos os dias restantes do mês (toque para exibir apenas dias com atendimento pendente)"
                     }
                     className={`w-10 h-10 rounded-xl flex items-center justify-center border transition-all duration-300 smooth-press cursor-pointer shrink-0 ${
                       onlyScheduledDays
@@ -4624,10 +4716,20 @@ export default function AdminDashboardPage() {
                 const currentYM =
                   agendaMonthYear ||
                   (todayStr ? todayStr.slice(0, 7) : "2026-11");
-                const [yNum, mNum] = currentYM.split("-").map(Number);
-                const year = yNum || 2026;
-                const monthIndex = (mNum || 1) - 1;
-                const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+                const {
+                  year,
+                  monthIndex,
+                  totalRemainingPending: totalMonthProcedures,
+                  remainingDays,
+                  visibleDays: visibleDaysList,
+                } = buildMonthlyAgendaView({
+                  currentYM,
+                  todayStr,
+                  selectedDate: agendaDate,
+                  onlyScheduledDays,
+                  appointments,
+                  blocks,
+                });
 
                 const changeMonth = (delta: number) => {
                   const dt = new Date(year, monthIndex + delta, 1);
@@ -4635,73 +4737,6 @@ export default function AdminDashboardPage() {
                   const nextM = String(dt.getMonth() + 1).padStart(2, "0");
                   setAgendaMonthYear(`${nextY}-${nextM}`);
                 };
-
-                // Count non-canceled appointments per date in this month
-                const countByDate: Record<string, number> = {};
-                let totalMonthProcedures = 0;
-                for (const appt of appointments) {
-                  if (
-                    appt.status !== "cancelado" &&
-                    appt.date.startsWith(currentYM)
-                  ) {
-                    countByDate[appt.date] = (countByDate[appt.date] || 0) + 1;
-                    totalMonthProcedures += 1;
-                  }
-                }
-
-                // Check full-day and partial blocks per date
-                const blockedDateMap: Record<
-                  string,
-                  { type: "dia" | "horario"; reason: string }
-                > = {};
-                for (const blk of blocks) {
-                  if (!blk.date.startsWith(currentYM)) continue;
-                  const existing = blockedDateMap[blk.date];
-                  if (blk.type === "dia") {
-                    blockedDateMap[blk.date] = {
-                      type: "dia",
-                      reason: blk.reason || "Folga",
-                    };
-                  } else if (!existing) {
-                    blockedDateMap[blk.date] = {
-                      type: "horario",
-                      reason: `${blk.startTime} às ${blk.endTime}${
-                        blk.reason ? ` • ${blk.reason}` : ""
-                      }`,
-                    };
-                  }
-                }
-
-                const daysList = Array.from(
-                  { length: daysInMonth },
-                  (_, idx) => {
-                    const dayNumber = idx + 1;
-                    const dayStr = String(dayNumber).padStart(2, "0");
-                    const mStr = String(monthIndex + 1).padStart(2, "0");
-                    const fullDate = `${year}-${mStr}-${dayStr}`;
-                    const weekdayIdx = new Date(
-                      year,
-                      monthIndex,
-                      dayNumber
-                    ).getDay();
-                    const blockInfo = blockedDateMap[fullDate];
-                    return {
-                      dayNumber,
-                      dayStr,
-                      fullDate,
-                      weekdayName: WEEKDAYS_SHORT_PT[weekdayIdx],
-                      count: countByDate[fullDate] || 0,
-                      isToday: fullDate === todayStr,
-                      isSelected: fullDate === agendaDate,
-                      blockType: blockInfo?.type || "",
-                      blockReason: blockInfo?.reason || "",
-                    };
-                  }
-                );
-
-                const visibleDaysList = onlyScheduledDays
-                  ? daysList.filter((d) => d.count > 0)
-                  : daysList;
 
                 const trimmedAgendaQuery = agendaSearchQuery.trim();
                 const isSearchingClients = trimmedAgendaQuery.length > 0;
@@ -4878,6 +4913,12 @@ export default function AdminDashboardPage() {
                                         <span className="text-[14px] font-extrabold text-[#111111] truncate">
                                           {appt.clientName}
                                         </span>
+                                        {appt.loyaltyFreeMaintenanceUsed && (
+                                          <span className="px-2 py-0.5 rounded-full bg-[#C5A880]/20 border border-[#C5A880]/45 text-[#B48A5A] dark:text-[#E5CCA2] text-[9px] font-extrabold uppercase shrink-0 inline-flex items-center gap-1">
+                                            <Gift className="w-2.5 h-2.5" />
+                                            Fidelidade
+                                          </span>
+                                        )}
                                         <span
                                           className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase shrink-0 ${
                                             isCanceled
@@ -4902,7 +4943,10 @@ export default function AdminDashboardPage() {
 
                                   <div className="flex items-center gap-1.5 shrink-0">
                                     <span className="text-xs font-extrabold text-[#111111]">
-                                      {formatBRLCompact(appt.price)}
+                                      {appt.loyaltyFreeMaintenanceUsed &&
+                                      appt.price === 0
+                                        ? "Grátis"
+                                        : formatBRLCompact(appt.price)}
                                     </span>
                                     <ChevronRight className="w-4 h-4 text-[#A8A29E]" />
                                   </div>
@@ -4932,8 +4976,8 @@ export default function AdminDashboardPage() {
                         <span className="block text-[11px] font-semibold text-[#78716C]">
                           {totalMonthProcedures}{" "}
                           {totalMonthProcedures === 1
-                            ? "procedimento agendado"
-                            : "procedimentos agendados"}
+                            ? "atendimento restante"
+                            : "atendimentos restantes"}
                         </span>
                       </div>
 
@@ -4951,10 +4995,14 @@ export default function AdminDashboardPage() {
                     {visibleDaysList.length === 0 ? (
                       <div className="p-8 rounded-[22px] bg-white border border-[#EFECE6] text-center space-y-2 shadow-2xs animate-expand">
                         <p className="text-sm font-bold text-[#111111]">
-                          Nenhum dia com procedimento neste mês
+                          {remainingDays.length === 0
+                            ? "Este mês já encerrou"
+                            : "Nenhum atendimento pendente neste mês"}
                         </p>
                         <p className="text-xs text-[#78716C]">
-                          Toque no ícone de calendário acima para exibir todos os dias do mês.
+                          {remainingDays.length === 0
+                            ? "Não há atendimentos restantes para este mês."
+                            : "Toque no ícone de calendário acima para exibir todos os dias restantes do mês."}
                         </p>
                       </div>
                     ) : (
@@ -5006,7 +5054,7 @@ export default function AdminDashboardPage() {
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2">
                                   <span className="text-[14px] font-extrabold text-[#111111] truncate">
-                                    {d.weekdayName}
+                                    {WEEKDAYS_SHORT_PT[d.weekdayIndex]}
                                   </span>
                                   {d.isToday && (
                                     <span className="px-2 py-0.5 rounded-full bg-[#10B981]/15 text-[#059669] text-[10px] font-extrabold uppercase">
@@ -5031,12 +5079,12 @@ export default function AdminDashboardPage() {
                                   {hasAppts
                                     ? `${d.count} ${
                                         d.count === 1
-                                          ? "procedimento agendado"
-                                          : "procedimentos agendados"
+                                          ? "atendimento pendente"
+                                          : "atendimentos pendentes"
                                       }`
                                     : d.blockReason
                                     ? d.blockReason
-                                    : "Sem agendamentos"}
+                                    : "Sem pendentes"}
                                 </p>
                               </div>
                             </div>
@@ -5625,7 +5673,19 @@ export default function AdminDashboardPage() {
           </main>
         )}
 
-        {/* ==================== TAB 4: CONFIGURAÇÕES (Painel Administrativo + Linktree) ==================== */}
+        {/* ==================== TAB 4: CLIENTES & FIDELIDADE ==================== */}
+        {bottomTab === "clientes" && (
+          <AdminClientsTab
+            clients={clients}
+            onRefresh={async () => {
+              await loadAdminData();
+            }}
+            onOpenClient={(clientId) => navigate(`/admin/clientes/${clientId}`)}
+            showToast={(msg) => showToast(msg)}
+          />
+        )}
+
+        {/* ==================== TAB 5: CONFIGURAÇÕES (Painel Administrativo + Linktree) ==================== */}
         {bottomTab === "configuracoes" && config && (
           <main key="tab-config" className="px-5 pt-5 space-y-7">
             {/* ==================== PARTE 1: PAINEL ADMINISTRATIVO ==================== */}
@@ -6599,12 +6659,12 @@ export default function AdminDashboardPage() {
 
         {/* ==================== BOTTOM NAVIGATION BAR (Figma Node 1-386) ==================== */}
         <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#EFECE6] shadow-[0_-4px_20px_rgba(0,0,0,0.03)]">
-          <div className="max-w-[440px] mx-auto px-6 pt-2.5 pb-3.5 flex items-center justify-between">
+          <div className="max-w-[440px] mx-auto px-2.5 pt-2.5 pb-3.5 grid grid-cols-5 items-center">
             {/* Início (Lotus / Leaf Icon) */}
             <button
               type="button"
               onClick={() => navigateAdminView({ bottomTab: "inicio" })}
-              className={`flex flex-col items-center justify-center gap-1.5 py-1.5 px-3 smooth-press cursor-pointer ${
+              className={`flex flex-col items-center justify-center gap-1 py-1.5 px-1 smooth-press cursor-pointer ${
                 bottomTab === "inicio"
                   ? "text-[#111111] font-extrabold scale-105"
                   : "text-[#A8A29E] font-medium hover:text-[#111111]"
@@ -6613,53 +6673,67 @@ export default function AdminDashboardPage() {
               <svg
                 viewBox="0 0 24 24"
                 fill="currentColor"
-                className="w-[22px] h-[22px]"
+                className="w-[21px] h-[21px]"
               >
                 <path d="M12 3C10.2 6.2 9 9.5 9 12.5C9 15.2 10.3 17.4 12 18.8C13.7 17.4 15 15.2 15 12.5C15 9.5 13.8 6.2 12 3ZM4 9C4 13.8 7 17.6 11.2 19C8.9 17.2 7.5 14.5 7.5 11.5C7.5 10.6 7.6 9.7 7.8 8.8C6.3 8.5 5 8.6 4 9ZM20 9C19 8.6 17.7 8.5 16.2 8.8C16.4 9.7 16.5 10.6 16.5 11.5C16.5 14.5 15.1 17.2 12.8 19C17 17.6 20 13.8 20 9Z" />
               </svg>
-              <span className="text-[11px]">Início</span>
+              <span className="text-[10px]">Início</span>
             </button>
 
             {/* Catálogo (Swatches / Book Icon) */}
             <button
               type="button"
               onClick={() => navigateAdminView({ bottomTab: "catalogo" })}
-              className={`flex flex-col items-center justify-center gap-1.5 py-1.5 px-3 smooth-press cursor-pointer ${
+              className={`flex flex-col items-center justify-center gap-1 py-1.5 px-1 smooth-press cursor-pointer ${
                 bottomTab === "catalogo"
                   ? "text-[#111111] font-extrabold scale-105"
                   : "text-[#A8A29E] font-medium hover:text-[#111111]"
               }`}
             >
-              <BookOpen className="w-[22px] h-[22px] stroke-[2]" />
-              <span className="text-[11px]">Catálogo</span>
+              <BookOpen className="w-[21px] h-[21px] stroke-[2]" />
+              <span className="text-[10px]">Catálogo</span>
             </button>
 
             {/* Agenda (Calendar Icon) */}
             <button
               type="button"
               onClick={() => navigateAdminView({ bottomTab: "agenda" })}
-              className={`flex flex-col items-center justify-center gap-1.5 py-1.5 px-3 smooth-press cursor-pointer ${
+              className={`flex flex-col items-center justify-center gap-1 py-1.5 px-1 smooth-press cursor-pointer ${
                 bottomTab === "agenda"
                   ? "text-[#111111] font-extrabold scale-105"
                   : "text-[#A8A29E] font-medium hover:text-[#111111]"
               }`}
             >
-              <Calendar className="w-[22px] h-[22px] stroke-[2]" />
-              <span className="text-[11px]">Agenda</span>
+              <Calendar className="w-[21px] h-[21px] stroke-[2]" />
+              <span className="text-[10px]">Agenda</span>
+            </button>
+
+            {/* Clientes & Fidelidade */}
+            <button
+              type="button"
+              onClick={() => navigateAdminView({ bottomTab: "clientes" })}
+              className={`flex flex-col items-center justify-center gap-1 py-1.5 px-1 smooth-press cursor-pointer ${
+                bottomTab === "clientes"
+                  ? "text-[#111111] font-extrabold scale-105"
+                  : "text-[#A8A29E] font-medium hover:text-[#111111]"
+              }`}
+            >
+              <Users className="w-[21px] h-[21px] stroke-[2]" />
+              <span className="text-[10px]">Clientes</span>
             </button>
 
             {/* Configurações (Settings Gear Icon) */}
             <button
               type="button"
               onClick={() => navigateAdminView({ bottomTab: "configuracoes" })}
-              className={`flex flex-col items-center justify-center gap-1.5 py-1.5 px-3 smooth-press cursor-pointer ${
+              className={`flex flex-col items-center justify-center gap-1 py-1.5 px-1 smooth-press cursor-pointer ${
                 bottomTab === "configuracoes"
                   ? "text-[#111111] font-extrabold scale-105"
                   : "text-[#A8A29E] font-medium hover:text-[#111111]"
               }`}
             >
-              <Settings className="w-[22px] h-[22px] stroke-[2]" />
-              <span className="text-[11px]">Configurações</span>
+              <Settings className="w-[21px] h-[21px] stroke-[2]" />
+              <span className="text-[10px]">Config</span>
             </button>
           </div>
         </nav>
@@ -7357,6 +7431,99 @@ export default function AdminDashboardPage() {
               )}
             </div>
 
+            {/* Loyalty Free Maintenance Banner / Badge */}
+            {selectedAppointment.loyaltyFreeMaintenanceUsed ? (
+              <div className="p-3 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center gap-2 text-xs text-[#065F46] font-bold">
+                <Gift className="w-4 h-4 shrink-0" />
+                <span>Cortesia: Procedimento Gratuito aplicado (R$ 0,00)</span>
+              </div>
+            ) : (() => {
+              const matchedClient = clients.find(
+                (c) =>
+                  c.id === selectedAppointment.clientId ||
+                  c.phone === normalizeClientPhone(selectedAppointment.clientPhone)
+              );
+              if (
+                !matchedClient ||
+                matchedClient.freeMaintenancesAvailable <= 0 ||
+                selectedAppointment.status === "cancelado"
+              ) {
+                return null;
+              }
+              return (
+                <div className="p-3 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-[#065F46]">
+                    <Gift className="w-4 h-4 shrink-0" />
+                    <span>
+                      Cliente possui {matchedClient.freeMaintenancesAvailable}{" "}
+                      Procedimento Gratuito!
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      runAdminAction(
+                        `free-maint-${selectedAppointment.id}`,
+                        {
+                          action: "redeem_free_maintenance",
+                          clientId: matchedClient.id,
+                          appointmentId: selectedAppointment.id,
+                        },
+                        () => setSelectedAppointment(null)
+                      )
+                    }
+                    className="w-full py-2 px-3 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-[11px] font-extrabold smooth-press cursor-pointer"
+                  >
+                    Aplicar Procedimento Gratuito (R$ 0,00)
+                  </button>
+                </div>
+              );
+            })()}
+
+            {/* Loyalty QR Code Action when already completed */}
+            {selectedAppointment.status === "concluido" &&
+              !selectedAppointment.loyaltyFreeMaintenanceUsed && (
+                <div>
+                  {selectedAppointment.loyaltyToken?.status === "resgatado" ? (
+                    <div className="p-3 rounded-2xl bg-[#FAF8F5] border border-[#E5E0D8] flex items-center justify-center gap-2 text-xs font-bold text-[#059669]">
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Carimbo Fidelidade já resgatado pela cliente</span>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        runAdminAction(
+                          `qr-${selectedAppointment.id}`,
+                          {
+                            action: "generate_loyalty_qr",
+                            appointmentId: selectedAppointment.id,
+                          },
+                          (data) => {
+                            setSelectedAppointment(null);
+                            if (data.loyaltyToken) {
+                              setActiveQrToken(
+                                data.loyaltyToken as LoyaltyTokenDTO
+                              );
+                            }
+                          }
+                        )
+                      }
+                      className="w-full py-3 px-4 rounded-2xl bg-[#18181B] hover:bg-zinc-800 text-[#FAF7F2] border border-[#C5A880]/40 font-extrabold text-xs flex items-center justify-center gap-2 smooth-press cursor-pointer"
+                    >
+                      <QrCode className="w-4 h-4 text-[#C5A880]" />
+                      <span>
+                        {selectedAppointment.loyaltyToken?.status === "pendente"
+                          ? "Mostrar QR Code Fidelidade"
+                          : "Gerar QR Code Fidelidade"}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
@@ -7392,20 +7559,16 @@ export default function AdminDashboardPage() {
                 <button
                   type="button"
                   onClick={() =>
-                    runAdminAction(
-                      `appt-${selectedAppointment.id}`,
-                      {
-                        action: "update_appointment_status",
-                        id: selectedAppointment.id,
-                        status: "concluido",
-                      },
-                      () => setSelectedAppointment(null)
-                    )
+                    setConfirmCompleteAppointment(selectedAppointment)
                   }
                   className="py-3.5 px-3 rounded-2xl bg-[#141519] hover:bg-zinc-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 smooth-press cursor-pointer"
                 >
                   <Check className="w-4 h-4 text-[#10B981]" />
-                  <span>Concluir</span>
+                  <span>
+                    {selectedAppointment.loyaltyFreeMaintenanceUsed
+                      ? "Concluir"
+                      : "Concluir + QR"}
+                  </span>
                 </button>
               ) : (
                 <button
@@ -7438,6 +7601,118 @@ export default function AdminDashboardPage() {
               >
                 <XCircle className="w-4 h-4 stroke-[2.2]" />
                 <span>Desmarcar horário</span>
+              </button>
+            </div>
+          </>
+        )}
+      </AnimatedModal>
+
+      {/* ==================== MODAL: CONFIRMAR CONCLUSÃO DE ATENDIMENTO ==================== */}
+      <AnimatedModal
+        open={Boolean(confirmCompleteAppointment)}
+        onClose={() => setConfirmCompleteAppointment(null)}
+        roundedClass="rounded-[32px]"
+      >
+        {confirmCompleteAppointment && (
+          <>
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-[#10B981]/15 text-[#059669] flex items-center justify-center shrink-0">
+                  {confirmCompleteAppointment.loyaltyFreeMaintenanceUsed ? (
+                    <CheckCircle2 className="w-5 h-5 stroke-[2.2]" />
+                  ) : (
+                    <QrCode className="w-5 h-5 stroke-[2.2]" />
+                  )}
+                </div>
+                <div>
+                  <h3 className="text-[17px] font-extrabold text-[#111111] leading-snug">
+                    {confirmCompleteAppointment.loyaltyFreeMaintenanceUsed
+                      ? "Concluir atendimento?"
+                      : "Concluir e gerar QR Code?"}
+                  </h3>
+                  <p className="text-xs text-[#78716C] mt-0.5">
+                    {confirmCompleteAppointment.loyaltyFreeMaintenanceUsed
+                      ? "Cortesia do Cartão Fidelidade — será finalizado sem gerar novo QR Code."
+                      : "O atendimento será concluído e o QR Code Fidelidade será aberto na tela."}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmCompleteAppointment(null)}
+                aria-label="Fechar"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-[#78716C] hover:bg-black/5 smooth-press cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 rounded-[22px] bg-[#FAF8F5] border border-[#EFECE6] space-y-2.5 text-xs">
+              <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-[#E5DFD5]">
+                <div>
+                  <span className="block text-[9px] font-bold uppercase tracking-[0.08em] text-[#78716C]">
+                    PROCEDIMENTO
+                  </span>
+                  <p className="font-extrabold text-[#111111] text-sm mt-0.5">
+                    {confirmCompleteAppointment.serviceName}
+                  </p>
+                </div>
+                <span className="font-extrabold text-[#111111] text-sm shrink-0">
+                  {confirmCompleteAppointment.loyaltyFreeMaintenanceUsed &&
+                  confirmCompleteAppointment.price === 0
+                    ? "GRÁTIS 🎁"
+                    : formatBRLCompact(confirmCompleteAppointment.price)}
+                </span>
+              </div>
+              <p className="text-[#111111] font-semibold">
+                {confirmCompleteAppointment.clientName} •{" "}
+                {confirmCompleteAppointment.date.split("-").reverse().join("/")}{" "}
+                às {confirmCompleteAppointment.time}
+              </p>
+            </div>
+
+            <div className="space-y-2.5 pt-1">
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => {
+                  const target = confirmCompleteAppointment;
+                  runAdminAction(
+                    `appt-${target.id}`,
+                    {
+                      action: "update_appointment_status",
+                      id: target.id,
+                      status: "concluido",
+                    },
+                    (data) => {
+                      setConfirmCompleteAppointment(null);
+                      setSelectedAppointment(null);
+                      if (
+                        !target.loyaltyFreeMaintenanceUsed &&
+                        data.loyaltyToken &&
+                        !data.loyaltyAlreadyRedeemed
+                      ) {
+                        setActiveQrToken(data.loyaltyToken as LoyaltyTokenDTO);
+                      }
+                    }
+                  );
+                }}
+                className="w-full py-4 px-5 rounded-[18px] bg-[#141519] hover:bg-zinc-800 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md smooth-press cursor-pointer disabled:opacity-50"
+              >
+                <Check className="w-4 h-4 text-[#10B981] stroke-[2.5]" />
+                <span>
+                  {confirmCompleteAppointment.loyaltyFreeMaintenanceUsed
+                    ? "Confirmar e Concluir"
+                    : "Confirmar e Gerar QR Code"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setConfirmCompleteAppointment(null)}
+                className="w-full py-2 text-center text-xs font-semibold text-[#57534E] hover:text-[#111111] cursor-pointer"
+              >
+                Voltar
               </button>
             </div>
           </>
@@ -7919,8 +8194,9 @@ export default function AdminDashboardPage() {
                       >
                         {manualGeoSuggestions.length === 0 ? (
                           <p className="text-[11px] text-[#78716C] py-2 px-2">
-                            Nenhum endereço encontrado. Tente digitar o nome da
-                            rua ou CEP.
+                            {isIncompleteCepQuery(manualAddressStreetQuery)
+                              ? "Digite os 8 dígitos do CEP para localizar o endereço exato."
+                              : "Nenhum endereço encontrado. Tente digitar o nome da rua ou o CEP completo."}
                           </p>
                         ) : (
                           manualGeoSuggestions.map((item) => (
@@ -8191,6 +8467,19 @@ export default function AdminDashboardPage() {
         outputSize={pendingCrop?.outputSize}
         onCancel={closePendingCrop}
         onConfirm={handleConfirmCrop}
+      />
+
+      <LoyaltyQrModal
+        token={activeQrToken}
+        onClose={() => setActiveQrToken(null)}
+        onRedeemed={() => {
+          loadAdminData();
+          showToast("Cliente escaneou o QR Code e preencheu o cartão!");
+        }}
+        onCanceled={() => {
+          loadAdminData();
+          showToast("QR Code cancelado.");
+        }}
       />
     </div>
   );

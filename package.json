@@ -5,9 +5,11 @@
   "scripts": {
     "dev": "next dev",
     "build": "prisma generate && next build",
+    "vercel-build": "prisma migrate deploy && prisma generate && next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --import ./tests/register-ts-paths.mjs --test tests/*.test.ts"
+    "test": "node --import ./tests/register-ts-paths.mjs --test tests/*.test.ts",
+    "sync:clients": "node --import ./tests/register-ts-paths.mjs scripts/sync-clients.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",
@@ -19,6 +21,7 @@
     "next": "16.4.6",
     "nodemailer": "^10.6.1",
     "prisma": "^6.19.3",
+    "qrcode": "^1.5.4",
     "react": "19.3.0",
     "react-day-picker": "^10.0.2",
     "react-dom": "19.3.0",
@@ -27,6 +30,7 @@
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",

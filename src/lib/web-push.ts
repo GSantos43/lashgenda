@@ -1,11 +1,19 @@
 import { sendNotification, setVapidDetails } from "web-push";
 import { prisma } from "@/lib/prisma";
 
-type PushMessage = {
+export type PushMessage = {
   title: string;
   body: string;
   url?: string;
   tag?: string;
+};
+
+export type PushDeliverySummary = {
+  configured: boolean;
+  total: number;
+  sent: number;
+  failed: number;
+  removed: number;
 };
 
 function configureWebPush() {
@@ -29,10 +37,12 @@ function configureWebPush() {
  * Delivers a notification to every device that enabled it in the admin panel.
  * A broken or expired subscription never prevents an appointment from being saved.
  */
-export async function sendAdminPush(message: PushMessage) {
+export async function sendAdminPush(
+  message: PushMessage
+): Promise<PushDeliverySummary> {
   if (!configureWebPush()) {
     console.warn("Web Push não configurado: defina as chaves VAPID no ambiente.");
-    return;
+    return { configured: false, total: 0, sent: 0, failed: 0, removed: 0 };
   }
 
   let subscriptions: Array<{
@@ -44,10 +54,13 @@ export async function sendAdminPush(message: PushMessage) {
     subscriptions = await prisma.pushSubscription.findMany();
   } catch (error) {
     console.error("Falha ao buscar inscrições de Web Push:", error);
-    return;
+    return { configured: true, total: 0, sent: 0, failed: 0, removed: 0 };
   }
 
   const payload = JSON.stringify(message);
+  let sent = 0;
+  let failed = 0;
+  let removed = 0;
 
   await Promise.all(
     subscriptions.map(async (subscription) => {
@@ -60,6 +73,7 @@ export async function sendAdminPush(message: PushMessage) {
           payload,
           { TTL: 60 * 60 }
         );
+        sent += 1;
       } catch (error: unknown) {
         const statusCode = (error as { statusCode?: number })?.statusCode;
         // The browser tells us when an endpoint is no longer valid.
@@ -67,10 +81,20 @@ export async function sendAdminPush(message: PushMessage) {
           await prisma.pushSubscription
             .delete({ where: { endpoint: subscription.endpoint } })
             .catch(() => undefined);
+          removed += 1;
           return;
         }
+        failed += 1;
         console.error("Falha ao enviar Web Push:", error);
       }
     })
   );
+
+  return {
+    configured: true,
+    total: subscriptions.length,
+    sent,
+    failed,
+    removed,
+  };
 }

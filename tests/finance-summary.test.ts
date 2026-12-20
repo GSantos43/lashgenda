@@ -124,4 +124,44 @@ describe("finance-summary helpers", () => {
     assert.equal(summary.remaining, 55.4);
     assert.equal(summary.total, 210.7);
   });
+
+  it("exclui procedimentos promocionais do Cartão Fidelidade do caixa (não entra em recebidos, restantes nem lançamentos)", () => {
+    const appointments = [
+      { id: 1, date: "2026-12-20", time: "10:00", status: "concluido", price: 160 },
+      {
+        id: 2,
+        date: "2026-12-20",
+        time: "14:00",
+        status: "concluido",
+        price: 0,
+        loyaltyFreeMaintenanceUsed: true,
+      },
+      {
+        id: 3,
+        date: "2026-12-21",
+        time: "15:00",
+        status: "agendado",
+        price: 30,
+        loyaltyFreeMaintenanceUsed: true,
+      },
+      { id: 4, date: "2026-12-22", time: "16:00", status: "agendado", price: 190 },
+    ];
+
+    const summary = calculateFinanceSummary({
+      appointments,
+      filter: "mes",
+      monthYear: "2026-12",
+      weekRefDate: "2026-12-20",
+    });
+
+    assert.equal(summary.received, 160);
+    assert.equal(summary.remaining, 190);
+    assert.equal(summary.total, 350);
+    assert.equal(summary.completedAppointments.length, 1);
+    assert.equal(summary.scheduledAppointments.length, 1);
+    assert.deepEqual(
+      summary.billableAppointments.map((a) => a.id),
+      [4, 1]
+    );
+  });
 });

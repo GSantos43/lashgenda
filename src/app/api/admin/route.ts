@@ -37,6 +37,22 @@ import {
   buildServiceOrderUpdates,
   parseServiceOrderIds,
 } from "@/lib/service-order";
+import {
+  executeAdjustClientStamps,
+  executeRedeemFreeMaintenance,
+  isValidBrazilianPhone,
+  normalizeClientPhone,
+  resolveEffectiveTokenStatus,
+} from "@/lib/loyalty";
+import {
+  createStandaloneLoyaltyToken,
+  ensureLoyaltyLinktreeItem,
+  ensureOrCreateAppointmentLoyaltyToken,
+  resolveQrRedeemOrigin,
+  serializeLoyaltyToken,
+  syncClientsFromAppointments,
+  upsertClientByPhone,
+} from "@/lib/loyalty-server";
 
 export interface StoredPasskey {
   id: string;
@@ -377,24 +393,170 @@ export async function GET(req: NextRequest) {
         ? Boolean(config?.superAdminRequire2FA)
         : Boolean(config?.requirePasskey2FA);
 
-    const links = await prisma.linkItem.findMany({
-      orderBy: [{ order: "asc" }, { id: "asc" }],
+    await Promise.all([
+      syncClientsFromAppointments().catch((err) =>
+        console.error("Falha ao sincronizar clientes antigos:", err)
+      ),
+      ensureLoyaltyLinktreeItem().catch((err) =>
+        console.error("Falha ao garantir botão fidelidade no Linktree:", err)
+      ),
+    ]);
+
+    const [
+      links,
+      services,
+      rawAppointments,
+      blocks,
+      blockedClients,
+      whatsappEvents,
+      rawClients,
+    ] = await Promise.all([
+      prisma.linkItem.findMany({
+        orderBy: [{ order: "asc" }, { id: "asc" }],
+      }),
+      prisma.service.findMany({
+        orderBy: [{ order: "asc" }, { id: "asc" }],
+      }),
+      prisma.appointment.findMany({
+        orderBy: [{ date: "desc" }, { time: "asc" }],
+        include: {
+          loyaltyTokens: {
+            orderBy: { createdAt: "desc" },
+            take: 5,
+          },
+        },
+      }),
+      prisma.scheduleBlock.findMany({
+        orderBy: [{ date: "asc" }, { startTime: "asc" }],
+      }),
+      prisma.blockedClient.findMany({
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.whatsappEvent.findMany({
+        orderBy: { createdAt: "desc" },
+        take: 60,
+      }),
+      prisma.client.findMany({
+        orderBy: { name: "asc" },
+        include: {
+          loyaltyEvents: {
+            orderBy: { createdAt: "desc" },
+            take: 25,
+          },
+          loyaltyTokens: {
+            orderBy: { createdAt: "desc" },
+            take: 10,
+          },
+        },
+      }),
+    ]);
+
+    const qrRedeemOrigin = resolveQrRedeemOrigin(req.url);
+
+    const appointments = rawAppointments.map(({ loyaltyTokens, ...appt }) => {
+      const redeemedToken = loyaltyTokens.find((t) => t.status === "resgatado");
+      const activePendingToken = loyaltyTokens.find(
+        (t) => resolveEffectiveTokenStatus(t) === "pendente"
+      );
+      const chosenToken = redeemedToken || activePendingToken || loyaltyTokens[0] || null;
+      return {
+        ...appt,
+        loyaltyToken: chosenToken
+          ? serializeLoyaltyToken(
+              {
+                ...chosenToken,
+                client: { name: appt.clientName },
+              },
+              qrRedeemOrigin
+            )
+          : null,
+      };
     });
-    const services = await prisma.service.findMany({
-      orderBy: [{ order: "asc" }, { id: "asc" }],
-    });
-    const appointments = await prisma.appointment.findMany({
-      orderBy: [{ date: "desc" }, { time: "asc" }],
-    });
-    const blocks = await prisma.scheduleBlock.findMany({
-      orderBy: [{ date: "asc" }, { startTime: "asc" }],
-    });
-    const blockedClients = await prisma.blockedClient.findMany({
-      orderBy: { createdAt: "desc" },
-    });
-    const whatsappEvents = await prisma.whatsappEvent.findMany({
-      orderBy: { createdAt: "desc" },
-      take: 60,
+
+    const statsByClientId = new Map<
+      number,
+      { total: number; completed: number; lastDate: string | null }
+    >();
+    const statsByPhone = new Map<
+      string,
+      { total: number; completed: number; lastDate: string | null }
+    >();
+
+    for (const appt of appointments) {
+      const updateBucket = (
+        map: Map<number, { total: number; completed: number; lastDate: string | null }> | Map<string, { total: number; completed: number; lastDate: string | null }>,
+        key: number | string
+      ) => {
+        const cur = (map as Map<number | string, { total: number; completed: number; lastDate: string | null }>).get(key) || {
+          total: 0,
+          completed: 0,
+          lastDate: null,
+        };
+        if (appt.status !== "cancelado") {
+          cur.total += 1;
+        }
+        if (appt.status === "concluido") {
+          cur.completed += 1;
+        }
+        if (!cur.lastDate || appt.date > cur.lastDate) {
+          cur.lastDate = appt.date;
+        }
+        (map as Map<number | string, { total: number; completed: number; lastDate: string | null }>).set(key, cur);
+      };
+
+      if (appt.clientId) {
+        updateBucket(statsByClientId, appt.clientId);
+      } else if (appt.clientPhone) {
+        const norm = normalizeClientPhone(appt.clientPhone);
+        if (norm) updateBucket(statsByPhone, norm);
+      }
+    }
+
+    const clients = rawClients.map((c) => {
+      const byId = statsByClientId.get(c.id);
+      const byPhone = statsByPhone.get(c.phone);
+      const total = (byId?.total || 0) + (byPhone?.total || 0);
+      const completed = (byId?.completed || 0) + (byPhone?.completed || 0);
+      const lastDate =
+        byId?.lastDate && byPhone?.lastDate
+          ? byId.lastDate > byPhone.lastDate
+            ? byId.lastDate
+            : byPhone.lastDate
+          : byId?.lastDate || byPhone?.lastDate || null;
+
+      return {
+        id: c.id,
+        phone: c.phone,
+        name: c.name,
+        address: c.address,
+        notes: c.notes,
+        loyaltyStampsTotal: c.loyaltyStampsTotal,
+        loyaltyCurrentStamps: c.loyaltyCurrentStamps,
+        freeMaintenancesAvailable: c.freeMaintenancesAvailable,
+        freeMaintenancesRedeemed: c.freeMaintenancesRedeemed,
+        appointmentsCount: total,
+        completedAppointmentsCount: completed,
+        lastAppointmentDate: lastDate,
+        createdAt: c.createdAt.toISOString(),
+        updatedAt: c.updatedAt.toISOString(),
+        loyaltyEvents: c.loyaltyEvents.map((e) => ({
+          id: e.id,
+          type: e.type,
+          deltaStamps: e.deltaStamps,
+          deltaRewards: e.deltaRewards,
+          appointmentId: e.appointmentId,
+          tokenId: e.tokenId,
+          serviceName: e.serviceName,
+          note: e.note,
+          createdAt: e.createdAt.toISOString(),
+        })),
+        loyaltyTokens: c.loyaltyTokens.map((t) =>
+          serializeLoyaltyToken(
+            { ...t, client: { name: c.name } },
+            qrRedeemOrigin
+          )
+        ),
+      };
     });
 
     const hasRecoveryEmail = Boolean(
@@ -480,6 +642,7 @@ export async function GET(req: NextRequest) {
         blocks,
         blockedClients,
         whatsappEvents,
+        clients,
       },
       { headers: { "Cache-Control": "no-store" } }
     );
@@ -1813,8 +1976,23 @@ export async function POST(req: NextRequest) {
     // Appointments management
     if (action === "update_appointment_status") {
       try {
-        const result = await prisma.$transaction((tx) =>
-          executeAppointmentStatusUpdate(
+        const result = await prisma.$transaction(async (tx) => {
+          const apptId = Number(body.id);
+          const previousAppt = Number.isInteger(apptId) && apptId > 0
+            ? await tx.appointment.findUnique({
+                where: { id: apptId },
+                select: {
+                  id: true,
+                  status: true,
+                  clientId: true,
+                  clientPhone: true,
+                  serviceName: true,
+                  loyaltyFreeMaintenanceUsed: true,
+                },
+              })
+            : null;
+
+          const statusResult = await executeAppointmentStatusUpdate(
             {
               acquireSlotLock: (date, time) =>
                 acquireAppointmentSlotLock(tx, date, time),
@@ -1841,17 +2019,106 @@ export async function POST(req: NextRequest) {
               status: body.status,
               cancelReason: body.cancelReason,
             }
-          )
-        );
+          );
+
+          if ("error" in statusResult) {
+            return statusResult;
+          }
+
+          const nextStatus = typeof body.status === "string" ? body.status.trim() : "";
+          let loyaltyToken = null;
+          let loyaltyAlreadyRedeemed = false;
+          let loyaltyRefunded = false;
+
+          if (nextStatus === "concluido") {
+            const tokenRes = await ensureOrCreateAppointmentLoyaltyToken(tx, apptId);
+            if (tokenRes.ok) {
+              loyaltyToken = tokenRes.token;
+              loyaltyAlreadyRedeemed = tokenRes.alreadyRedeemed;
+            }
+          } else {
+            await tx.loyaltyToken.updateMany({
+              where: { appointmentId: apptId, status: "pendente" },
+              data: { status: "cancelado" },
+            });
+
+            // Refund free procedure credit if a scheduled free appointment is canceled
+            if (
+              nextStatus === "cancelado" &&
+              previousAppt &&
+              previousAppt.status === "agendado" &&
+              previousAppt.loyaltyFreeMaintenanceUsed
+            ) {
+              await tx.appointment.update({
+                where: { id: apptId },
+                data: { loyaltyFreeMaintenanceUsed: false },
+              });
+              const targetClient = previousAppt.clientId
+                ? await tx.client.findUnique({
+                    where: { id: previousAppt.clientId },
+                  })
+                : previousAppt.clientPhone
+                ? await tx.client.findUnique({
+                    where: {
+                      phone: normalizeClientPhone(previousAppt.clientPhone),
+                    },
+                  })
+                : null;
+              if (targetClient) {
+                await tx.client.update({
+                  where: { id: targetClient.id },
+                  data: {
+                    freeMaintenancesAvailable: { increment: 1 },
+                    freeMaintenancesRedeemed: Math.max(
+                      0,
+                      targetClient.freeMaintenancesRedeemed - 1
+                    ),
+                  },
+                });
+                await tx.loyaltyEvent.create({
+                  data: {
+                    clientId: targetClient.id,
+                    type: "reward_refunded",
+                    deltaStamps: 0,
+                    deltaRewards: 1,
+                    appointmentId: apptId,
+                    tokenId: null,
+                    serviceName: previousAppt.serviceName,
+                    note: "Crédito devolvido automaticamente após cancelamento pela profissional",
+                  },
+                });
+                loyaltyRefunded = true;
+              }
+            }
+          }
+
+          return {
+            ok: true as const,
+            loyaltyToken,
+            loyaltyAlreadyRedeemed,
+            loyaltyRefunded,
+          };
+        });
         if ("error" in result) {
           return NextResponse.json(
             { error: result.error },
             { status: result.status }
           );
         }
+        const qrRedeemOrigin = resolveQrRedeemOrigin(req.url);
         return NextResponse.json({
           success: true,
-          message: "Status do agendamento atualizado!",
+          message:
+            body.status === "concluido" && result.loyaltyToken && !result.loyaltyAlreadyRedeemed
+              ? "Atendimento concluído e QR Code Fidelidade gerado!"
+              : "Status do agendamento atualizado!",
+          loyaltyToken: result.loyaltyToken
+            ? {
+                ...result.loyaltyToken,
+                ...(qrRedeemOrigin ? { redeemOrigin: qrRedeemOrigin } : {}),
+              }
+            : null,
+          loyaltyAlreadyRedeemed: result.loyaltyAlreadyRedeemed,
         });
       } catch (err) {
         if (isUniqueSlotConstraintError(err)) {
@@ -1891,13 +2158,22 @@ export async function POST(req: NextRequest) {
                   },
                   select: { id: true },
                 }),
-              updateAppointment: (id, data) =>
-                tx.appointment.update({
+              updateAppointment: async (id, data) => {
+                const clientRecord = await upsertClientByPhone(tx, {
+                  phone: data.clientPhone,
+                  name: data.clientName,
+                  address: data.clientAddress,
+                  notes: data.clientNotes,
+                });
+                return tx.appointment.update({
                   where: { id },
                   data: {
                     ...(data.serviceId !== null
                       ? { service: { connect: { id: data.serviceId } } }
                       : {}),
+                    ...(clientRecord
+                      ? { client: { connect: { id: clientRecord.id } } }
+                      : { client: { disconnect: true } }),
                     serviceName: data.serviceName,
                     price: data.price,
                     duration: data.duration,
@@ -1908,7 +2184,8 @@ export async function POST(req: NextRequest) {
                     clientAddress: data.clientAddress,
                     clientNotes: data.clientNotes,
                   },
-                }),
+                });
+              },
             },
             {
               id: body.id,
@@ -1970,10 +2247,19 @@ export async function POST(req: NextRequest) {
                   },
                   select: { id: true },
                 }),
-              createAppointment: (data) =>
-                tx.appointment.create({
+              createAppointment: async (data) => {
+                const clientRecord = await upsertClientByPhone(tx, {
+                  phone: data.clientPhone,
+                  name: data.clientName,
+                  address: data.clientAddress,
+                  notes: data.clientNotes,
+                });
+                return tx.appointment.create({
                   data: {
                     service: { connect: { id: data.serviceId } },
+                    ...(clientRecord
+                      ? { client: { connect: { id: clientRecord.id } } }
+                      : {}),
                     serviceName: data.serviceName,
                     price: data.price,
                     duration: data.duration,
@@ -1985,7 +2271,8 @@ export async function POST(req: NextRequest) {
                     clientNotes: data.clientNotes,
                     status: data.status,
                   },
-                }),
+                });
+              },
             },
             {
               serviceId: body.serviceId,
@@ -2219,6 +2506,295 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         message: "Todas as notificações marcadas como lidas!",
+      });
+    }
+
+    // ==================== CLIENTS & LOYALTY CARD ====================
+    if (action === "save_client") {
+      const id = body.id ? Number(body.id) : null;
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      const rawPhone = typeof body.phone === "string" ? body.phone : "";
+      const phone = normalizeClientPhone(rawPhone);
+      const address =
+        typeof body.address === "string" ? body.address.trim() : "";
+      const notes = typeof body.notes === "string" ? body.notes.trim() : "";
+
+      if (!name) {
+        return NextResponse.json(
+          { error: "Informe o nome da cliente." },
+          { status: 400 }
+        );
+      }
+      if (!isValidBrazilianPhone(phone)) {
+        return NextResponse.json(
+          {
+            error:
+              "Informe um número de WhatsApp válido com DDD (10 ou 11 dígitos).",
+          },
+          { status: 400 }
+        );
+      }
+
+      const conflict = await prisma.client.findUnique({ where: { phone } });
+      if (conflict && conflict.id !== id) {
+        return NextResponse.json(
+          {
+            error:
+              "Já existe uma cliente cadastrada com este número de WhatsApp.",
+          },
+          { status: 409 }
+        );
+      }
+
+      const saved = await prisma.$transaction(async (tx) => {
+        const record = id
+          ? await tx.client.update({
+              where: { id },
+              data: { name, phone, address, notes },
+            })
+          : await tx.client.create({
+              data: { name, phone, address, notes },
+            });
+
+        await tx.appointment.updateMany({
+          where: { clientId: null, clientPhone: phone },
+          data: { clientId: record.id },
+        });
+
+        return record;
+      });
+
+      return NextResponse.json({
+        success: true,
+        client: saved,
+        message: id
+          ? "Dados da cliente atualizados!"
+          : "Cliente cadastrada com sucesso!",
+      });
+    }
+
+    if (action === "generate_loyalty_qr") {
+      const qrRedeemOrigin = resolveQrRedeemOrigin(req.url);
+      const appointmentId = body.appointmentId
+        ? Number(body.appointmentId)
+        : null;
+      const clientId = body.clientId ? Number(body.clientId) : null;
+      const serviceName =
+        typeof body.serviceName === "string" ? body.serviceName.trim() : "";
+
+      if (appointmentId && Number.isInteger(appointmentId) && appointmentId > 0) {
+        const res = await prisma.$transaction((tx) =>
+          ensureOrCreateAppointmentLoyaltyToken(tx, appointmentId)
+        );
+        if (!res.ok) {
+          return NextResponse.json({ error: res.error }, { status: res.status });
+        }
+        return NextResponse.json({
+          success: true,
+          loyaltyToken: {
+            ...res.token,
+            ...(qrRedeemOrigin ? { redeemOrigin: qrRedeemOrigin } : {}),
+          },
+          alreadyRedeemed: res.alreadyRedeemed,
+          message: res.alreadyRedeemed
+            ? "O carimbo deste atendimento já foi resgatado pela cliente."
+            : "QR Code Fidelidade pronto para escaneamento!",
+        });
+      }
+
+      if (clientId && Number.isInteger(clientId) && clientId > 0) {
+        const res = await prisma.$transaction((tx) =>
+          createStandaloneLoyaltyToken(tx, { clientId, serviceName })
+        );
+        if (!res.ok) {
+          return NextResponse.json({ error: res.error }, { status: res.status });
+        }
+        return NextResponse.json({
+          success: true,
+          loyaltyToken: {
+            ...res.token,
+            ...(qrRedeemOrigin ? { redeemOrigin: qrRedeemOrigin } : {}),
+          },
+          alreadyRedeemed: false,
+          message: "QR Code Fidelidade avulso gerado!",
+        });
+      }
+
+      return NextResponse.json(
+        { error: "Informe o atendimento ou a cliente para gerar o QR Code." },
+        { status: 400 }
+      );
+    }
+
+    if (action === "cancel_loyalty_qr") {
+      const tokenId = Number(body.tokenId);
+      if (!Number.isInteger(tokenId) || tokenId <= 0) {
+        return NextResponse.json({ error: "Token inválido." }, { status: 400 });
+      }
+      await prisma.loyaltyToken.updateMany({
+        where: { id: tokenId, status: "pendente" },
+        data: { status: "cancelado" },
+      });
+      return NextResponse.json({
+        success: true,
+        message: "QR Code cancelado.",
+      });
+    }
+
+    if (action === "check_loyalty_token_status") {
+      const qrRedeemOrigin = resolveQrRedeemOrigin(req.url);
+      const tokenId = Number(body.tokenId);
+      if (!Number.isInteger(tokenId) || tokenId <= 0) {
+        return NextResponse.json({ error: "Token inválido." }, { status: 400 });
+      }
+      const token = await prisma.loyaltyToken.findUnique({
+        where: { id: tokenId },
+        include: { client: true },
+      });
+      if (!token) {
+        return NextResponse.json(
+          { error: "QR Code não encontrado." },
+          { status: 404 }
+        );
+      }
+      return NextResponse.json({
+        success: true,
+        loyaltyToken: serializeLoyaltyToken(token, qrRedeemOrigin),
+        clientCounters: {
+          loyaltyStampsTotal: token.client.loyaltyStampsTotal,
+          loyaltyCurrentStamps: token.client.loyaltyCurrentStamps,
+          freeMaintenancesAvailable: token.client.freeMaintenancesAvailable,
+          freeMaintenancesRedeemed: token.client.freeMaintenancesRedeemed,
+        },
+      });
+    }
+
+    if (action === "adjust_client_stamps") {
+      const clientId = Number(body.clientId);
+      const delta = body.delta === 1 ? 1 : body.delta === -1 ? -1 : null;
+      const note = typeof body.note === "string" ? body.note : "";
+
+      if (!Number.isInteger(clientId) || clientId <= 0 || !delta) {
+        return NextResponse.json(
+          { error: "Dados inválidos para ajuste de selo." },
+          { status: 400 }
+        );
+      }
+
+      const result = await prisma.$transaction((tx) =>
+        executeAdjustClientStamps(
+          {
+            findClientById: (id) => tx.client.findUnique({ where: { id } }),
+            updateClientCounters: (id, counters) =>
+              tx.client.update({ where: { id }, data: counters }),
+            createLoyaltyEvent: (data) => tx.loyaltyEvent.create({ data }),
+          },
+          { clientId, delta, note }
+        )
+      );
+
+      if (!result.ok) {
+        return NextResponse.json(
+          { error: result.error },
+          { status: result.status }
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        client: result.client,
+        rewardsDelta: result.rewardsDelta,
+        message:
+          delta === 1
+            ? result.rewardsDelta > 0
+              ? "Selo adicionado! Cliente completou 5 selos e ganhou 1 Procedimento Gratuito!"
+              : "Selo adicionado ao cartão da cliente!"
+            : "Selo removido do cartão da cliente.",
+      });
+    }
+
+    if (action === "redeem_free_maintenance") {
+      const appointmentId = body.appointmentId
+        ? Number(body.appointmentId)
+        : null;
+      let clientId = body.clientId ? Number(body.clientId) : null;
+      const note = typeof body.note === "string" ? body.note : "";
+
+      const result = await prisma.$transaction(async (tx) => {
+        if ((!clientId || clientId <= 0) && appointmentId && appointmentId > 0) {
+          const appt = await tx.appointment.findUnique({
+            where: { id: appointmentId },
+          });
+          if (appt) {
+            if (appt.clientId) {
+              clientId = appt.clientId;
+            } else if (appt.clientPhone) {
+              const found = await tx.client.findUnique({
+                where: { phone: normalizeClientPhone(appt.clientPhone) },
+              });
+              if (found) clientId = found.id;
+            }
+          }
+        }
+
+        if (!clientId || !Number.isInteger(clientId) || clientId <= 0) {
+          return {
+            ok: false as const,
+            status: 404,
+            error: "Cliente não encontrada para resgate.",
+          };
+        }
+
+        return executeRedeemFreeMaintenance(
+          {
+            findClientById: (id) => tx.client.findUnique({ where: { id } }),
+            findAppointmentById: (id) =>
+              tx.appointment.findUnique({
+                where: { id },
+                select: {
+                  id: true,
+                  clientId: true,
+                  clientPhone: true,
+                  serviceName: true,
+                  status: true,
+                  loyaltyFreeMaintenanceUsed: true,
+                },
+              }),
+            markAppointmentFreeMaintenance: (id) =>
+              tx.appointment.update({
+                where: { id },
+                data: {
+                  price: 0,
+                  loyaltyFreeMaintenanceUsed: true,
+                },
+              }),
+            cancelPendingTokensForAppointment: (id) =>
+              tx.loyaltyToken.updateMany({
+                where: { appointmentId: id, status: "pendente" },
+                data: { status: "cancelado" },
+              }),
+            updateClientCounters: (id, counters) =>
+              tx.client.update({ where: { id }, data: counters }),
+            createLoyaltyEvent: (data) => tx.loyaltyEvent.create({ data }),
+          },
+          { clientId, appointmentId, note }
+        );
+      });
+
+      if (!result.ok) {
+        return NextResponse.json(
+          { error: result.error },
+          { status: result.status }
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        client: result.client,
+        appointmentUpdated: result.appointmentUpdated,
+        message: result.appointmentUpdated
+          ? "Procedimento Gratuito aplicado! Valor zerado para R$ 0,00 no Caixa."
+          : "Procedimento Gratuito resgatado com sucesso!",
       });
     }
 

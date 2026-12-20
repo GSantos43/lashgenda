@@ -12,11 +12,13 @@ import {
   Clock,
   ExternalLink,
   FileText,
+  Gift,
   Loader2,
   MapPin,
   MessageCircle,
   Pencil,
   Phone,
+  QrCode,
   RotateCcw,
   Sparkles,
   User,
@@ -25,6 +27,11 @@ import {
 } from "lucide-react";
 import { AnimatedModal } from "@/components/AnimatedModal";
 import { DatePicker } from "@/components/DatePicker";
+import {
+  LoyaltyQrModal,
+  type LoyaltyTokenDTO,
+} from "@/components/LoyaltyQrModal";
+import { normalizeClientPhone } from "@/lib/loyalty";
 import { useNavigationLoader } from "@/components/NavigationLoader";
 import { ScrollArea } from "@/components/ScrollArea";
 import {
@@ -38,11 +45,11 @@ import {
 } from "@/lib/schedule";
 import { buildAppointmentReminderMessage } from "@/lib/whatsapp-message";
 import {
-  buildGeoapifyAutocompleteUrl,
   formatGeoapifyAddress,
   formatGeoapifyAreaSummary,
-  mapGeoapifyAutocompleteResults,
+  isIncompleteCepQuery,
   parseFormattedGeoapifyAddress,
+  searchAddressSuggestions,
   type GeoapifyAddressSuggestion,
   type GeoapifyVerifiedAddressBase,
 } from "@/lib/geoapify-address";
@@ -67,6 +74,7 @@ interface ServiceItem {
 interface AppointmentItem {
   id: number;
   serviceId: number | null;
+  clientId?: number | null;
   serviceName: string;
   price: number;
   duration: string;
@@ -79,6 +87,17 @@ interface AppointmentItem {
   status: string;
   cancelReason: string;
   canceledBy: string;
+  loyaltyFreeMaintenanceUsed?: boolean;
+  loyaltyToken?: LoyaltyTokenDTO | null;
+}
+
+interface MatchedClientSummary {
+  id: number;
+  name: string;
+  phone: string;
+  loyaltyCurrentStamps: number;
+  loyaltyStampsTotal: number;
+  freeMaintenancesAvailable: number;
 }
 
 interface EditAppointmentForm {
@@ -166,6 +185,11 @@ function AtendimentoDetailContent() {
 
   const [loading, setLoading] = useState(true);
   const [appointment, setAppointment] = useState<AppointmentItem | null>(null);
+  const [matchedClient, setMatchedClient] =
+    useState<MatchedClientSummary | null>(null);
+  const [activeQrToken, setActiveQrToken] = useState<LoyaltyTokenDTO | null>(
+    null
+  );
   const [allAppointments, setAllAppointments] = useState<AppointmentItem[]>([]);
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [studioSlots, setStudioSlots] = useState<{
@@ -175,6 +199,7 @@ function AtendimentoDetailContent() {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [confirmCancelModal, setConfirmCancelModal] = useState(false);
+  const [confirmCompleteModal, setConfirmCompleteModal] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editForm, setEditForm] = useState<EditAppointmentForm>({
     serviceId: "",
@@ -397,6 +422,19 @@ function AtendimentoDetailContent() {
               : {},
         });
         setAppointment(found);
+        const clientsList: MatchedClientSummary[] = Array.isArray(data.clients)
+          ? data.clients
+          : [];
+        if (found) {
+          const normPhone = normalizeClientPhone(found.clientPhone);
+          const clientMatch =
+            clientsList.find(
+              (c) => c.id === found.clientId || c.phone === normPhone
+            ) || null;
+          setMatchedClient(clientMatch);
+        } else {
+          setMatchedClient(null);
+        }
       }
     } catch (err) {
       console.error("Erro ao carregar atendimento:", err);
@@ -446,10 +484,17 @@ function AtendimentoDetailContent() {
       const data = await res.json();
       if (res.ok) {
         const nextCancelReason = newStatus === "cancelado" ? cancelReason : "";
+        const nextToken: LoyaltyTokenDTO | null =
+          newStatus === "concluido"
+            ? (data.loyaltyToken as LoyaltyTokenDTO | null) ??
+              appointment.loyaltyToken ??
+              null
+            : null;
         const updatedPatch = {
           status: newStatus,
           cancelReason: nextCancelReason,
           canceledBy: newStatus === "cancelado" ? "profissional" : "",
+          loyaltyToken: nextToken,
         };
         setAppointment((prev) =>
           prev ? { ...prev, ...updatedPatch } : null
@@ -469,7 +514,15 @@ function AtendimentoDetailContent() {
           });
         }
         setConfirmCancelModal(false);
+        setConfirmCompleteModal(false);
         showToast(data.message || "Status atualizado!");
+        if (
+          newStatus === "concluido" &&
+          data.loyaltyToken &&
+          !data.loyaltyAlreadyRedeemed
+        ) {
+          setActiveQrToken(data.loyaltyToken as LoyaltyTokenDTO);
+        }
       } else {
         showToast(
           data.error || "Não foi possível atualizar o status.",
@@ -479,6 +532,69 @@ function AtendimentoDetailContent() {
     } catch (err) {
       console.error(err);
       showToast("Erro de conexão ao atualizar o status.", true);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleOpenLoyaltyQr = async () => {
+    if (!appointment) return;
+    try {
+      setBusyAction("loyalty-qr");
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "generate_loyalty_qr",
+          appointmentId: appointment.id,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "Não foi possível gerar o QR Code.", true);
+        return;
+      }
+      if (data.loyaltyToken) {
+        const token = data.loyaltyToken as LoyaltyTokenDTO;
+        setAppointment((prev) =>
+          prev ? { ...prev, loyaltyToken: token } : null
+        );
+        setActiveQrToken(token);
+      }
+    } catch {
+      showToast("Erro de conexão ao gerar QR Code.", true);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleApplyFreeMaintenance = async () => {
+    if (!appointment || !matchedClient) return;
+    try {
+      setBusyAction("free-maintenance");
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "redeem_free_maintenance",
+          clientId: matchedClient.id,
+          appointmentId: appointment.id,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(
+          data.error || "Não foi possível aplicar o procedimento gratuito.",
+          true
+        );
+        return;
+      }
+      await loadAppointment();
+      showToast(
+        data.message || "Procedimento Gratuito aplicado (R$ 0,00 no Caixa)!"
+      );
+    } catch {
+      showToast("Erro de conexão ao aplicar procedimento gratuito.", true);
     } finally {
       setBusyAction(null);
     }
@@ -530,26 +646,29 @@ function AtendimentoDetailContent() {
       )
   );
 
-  // Debounced Geoapify address autocomplete for appointment edit modal
+  // Debounced address autocomplete for appointment edit modal (ViaCEP/BrasilAPI for CEPs + Geoapify for streets)
   useEffect(() => {
     if (!canSearchEditGeo) return;
+
+    if (isIncompleteCepQuery(trimmedEditStreetQuery)) {
+      setEditGeoSuggestions([]);
+      setEditGeoSearchedQuery(trimmedEditStreetQuery);
+      setLoadingEditGeo(false);
+      return;
+    }
 
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
         setLoadingEditGeo(true);
-        const url = buildGeoapifyAutocompleteUrl(
-          trimmedEditStreetQuery,
-          process.env.NEXT_PUBLIC_GEOAPIFY_KEY
-        );
-        const res = await fetch(url, { signal: controller.signal });
-        if (!res.ok) {
-          setEditGeoSuggestions([]);
-          return;
+        const mapped = await searchAddressSuggestions(trimmedEditStreetQuery, {
+          apiKey: process.env.NEXT_PUBLIC_GEOAPIFY_KEY,
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          setEditGeoSuggestions(mapped);
+          setEditGeoSearchedQuery(trimmedEditStreetQuery);
         }
-        const data = await res.json();
-        setEditGeoSuggestions(mapGeoapifyAutocompleteResults(data?.results));
-        setEditGeoSearchedQuery(trimmedEditStreetQuery);
       } catch {
         // ignore abort errors
       } finally {
@@ -909,10 +1028,18 @@ function AtendimentoDetailContent() {
           {/* Cliente & Procedimento Highlight Card */}
           <section className="p-5 rounded-[26px] bg-white shadow-[0_4px_20px_rgba(0,0,0,0.03)] space-y-4 animate-card">
             <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#F2EFE9]">
-              <div className="space-y-1">
-                <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#78716C]">
-                  PROCEDIMENTO
-                </span>
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#78716C]">
+                    PROCEDIMENTO
+                  </span>
+                  {appointment.loyaltyFreeMaintenanceUsed && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-[#C5A880]/20 border border-[#C5A880]/50 text-[#9A7243] dark:text-[#E5CCA2] text-[10px] font-extrabold uppercase tracking-wider inline-flex items-center gap-1">
+                      <Gift className="w-3 h-3" />
+                      Cartão Fidelidade
+                    </span>
+                  )}
+                </div>
                 <h2 className="text-[18px] font-extrabold text-[#111111] leading-snug">
                   {appointment.serviceName}
                 </h2>
@@ -922,9 +1049,16 @@ function AtendimentoDetailContent() {
                 <span className="block text-[10px] font-bold uppercase tracking-[0.08em] text-[#78716C]">
                   VALOR
                 </span>
-                <span className="text-[20px] font-extrabold text-[#111111]">
-                  {formatBRL(appointment.price)}
-                </span>
+                {appointment.loyaltyFreeMaintenanceUsed &&
+                appointment.price === 0 ? (
+                  <span className="text-[18px] font-extrabold text-[#059669]">
+                    GRÁTIS
+                  </span>
+                ) : (
+                  <span className="text-[20px] font-extrabold text-[#111111]">
+                    {formatBRL(appointment.price)}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -1099,36 +1233,108 @@ function AtendimentoDetailContent() {
             className="space-y-2.5 animate-card"
             style={{ animationDelay: "70ms" }}
           >
-            <button
-              type="button"
-              disabled={!appointment.clientPhone?.replace(/\D/g, "")}
-              onClick={() =>
-                openWhatsAppClient(
-                  appointment.clientPhone,
-                  buildAppointmentReminderMessage({
-                    clientName: appointment.clientName,
-                    serviceName: appointment.serviceName,
-                    date: appointment.date,
-                    time: appointment.time,
-                  })
-                )
-              }
-              className="w-full py-4 px-5 rounded-[20px] bg-[#059669] hover:bg-[#047857] text-[#D8F3DC] font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm smooth-press cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className="w-4 h-4 text-[#D8F3DC]"
+            {/* Loyalty Free Maintenance Banner / Badge */}
+            {appointment.loyaltyFreeMaintenanceUsed ? (
+              <div className="p-4 rounded-[20px] bg-[#ECFDF5] border border-[#A7F3D0] flex items-center gap-3 text-xs text-[#065F46]">
+                <div className="w-9 h-9 rounded-xl bg-[#059669] text-white flex items-center justify-center shrink-0">
+                  <Gift className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="font-extrabold">
+                    Cortesia: Procedimento Gratuito Aplicado
+                  </p>
+                  <p className="text-[11px] text-[#047857]">
+                    Valor zerado para R$ 0,00 no Caixa • não gera novo carimbo.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              matchedClient &&
+              matchedClient.freeMaintenancesAvailable > 0 &&
+              !isCanceled && (
+                <div className="p-4 rounded-[20px] bg-[#ECFDF5] border border-[#A7F3D0] space-y-2.5">
+                  <div className="flex items-center gap-2.5 text-xs text-[#065F46]">
+                    <Gift className="w-4 h-4 shrink-0 text-[#059669]" />
+                    <p className="font-extrabold">
+                      Esta cliente tem {matchedClient.freeMaintenancesAvailable}{" "}
+                      Procedimento Gratuito disponível!
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={handleApplyFreeMaintenance}
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-xs flex items-center justify-center gap-2 smooth-press cursor-pointer disabled:opacity-50"
+                  >
+                    {busyAction === "free-maintenance" ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Gift className="w-3.5 h-3.5" />
+                    )}
+                    <span>Aplicar Procedimento Gratuito (R$ 0,00)</span>
+                  </button>
+                </div>
+              )
+            )}
+
+            {/* Loyalty QR Code Action when already completed */}
+            {isCompleted && !appointment.loyaltyFreeMaintenanceUsed && (
+              appointment.loyaltyToken?.status === "resgatado" ? (
+                <div className="p-3.5 rounded-[20px] bg-white border border-[#A7F3D0] flex items-center justify-center gap-2 text-xs font-extrabold text-[#059669]">
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Carimbo Fidelidade resgatado pela cliente</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={handleOpenLoyaltyQr}
+                  className="w-full py-4 px-5 rounded-[20px] bg-[#18181B] hover:bg-zinc-800 text-[#FAF7F2] border border-[#C5A880]/40 font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm smooth-press cursor-pointer disabled:opacity-50"
+                >
+                  {busyAction === "loyalty-qr" ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-[#C5A880]" />
+                  ) : (
+                    <QrCode className="w-4 h-4 text-[#C5A880]" />
+                  )}
+                  <span>
+                    {appointment.loyaltyToken?.status === "pendente"
+                      ? "Mostrar QR Code Fidelidade"
+                      : "Gerar QR Code Fidelidade"}
+                  </span>
+                </button>
+              )
+            )}
+
+            {/* Primary Action: Concluir (swapped into top full-width slot) */}
+            {!isCompleted ? (
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => setConfirmCompleteModal(true)}
+                className="w-full py-4 px-5 rounded-[20px] bg-[#141519] hover:bg-zinc-800 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm smooth-press cursor-pointer disabled:opacity-50"
               >
-                <path d="M3 21l1.65-3.8a9 9 0 1 1 3.4 2.9L3 21" />
-                <path d="M9 10a.5.5 0 0 0 1 0V9a.5.5 0 0 0-1 0v1a5 5 0 0 0 5 5h1a.5.5 0 0 0 0-1h-1a.5.5 0 0 0 0 1" />
-              </svg>
-              <span>Conversar com Cliente no WhatsApp</span>
-            </button>
+                {busyAction === "concluido" ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4 text-[#10B981] stroke-[2.5]" />
+                )}
+                <span>
+                  {appointment.loyaltyFreeMaintenanceUsed
+                    ? "Concluir Atendimento"
+                    : "Concluir + QR Code"}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => updateStatus("agendado")}
+                className="w-full py-3.5 px-5 rounded-[20px] bg-white border border-[#E5E0D8] hover:bg-[#F4F1EC] text-[#111111] font-extrabold text-xs flex items-center justify-center gap-2 shadow-2xs smooth-press cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Reabrir Horário</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1141,31 +1347,36 @@ function AtendimentoDetailContent() {
             </button>
 
             <div className="grid grid-cols-2 gap-2.5">
-              {!isCompleted ? (
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => updateStatus("concluido")}
-                  className="py-4 px-4 rounded-[20px] bg-[#141519] hover:bg-zinc-800 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm smooth-press cursor-pointer"
+              <button
+                type="button"
+                disabled={!appointment.clientPhone?.replace(/\D/g, "")}
+                onClick={() =>
+                  openWhatsAppClient(
+                    appointment.clientPhone,
+                    buildAppointmentReminderMessage({
+                      clientName: appointment.clientName,
+                      serviceName: appointment.serviceName,
+                      date: appointment.date,
+                      time: appointment.time,
+                    })
+                  )
+                }
+                className="py-4 px-4 rounded-[20px] bg-[#059669] hover:bg-[#047857] text-[#D8F3DC] font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm smooth-press cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="w-4 h-4 text-[#D8F3DC]"
                 >
-                  {busyAction === "concluido" ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Check className="w-4 h-4 text-[#10B981] stroke-[2.5]" />
-                  )}
-                  <span>Concluir Atendimento</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => updateStatus("agendado")}
-                  className="py-4 px-4 rounded-[20px] bg-white border border-[#E5E0D8] hover:bg-[#F4F1EC] text-[#111111] font-bold text-xs flex items-center justify-center gap-2 smooth-press cursor-pointer"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  <span>Reabrir Horário</span>
-                </button>
-              )}
+                  <path d="M3 21l1.65-3.8a9 9 0 1 1 3.4 2.9L3 21" />
+                  <path d="M9 10a.5.5 0 0 0 1 0V9a.5.5 0 0 0-1 0v1a5 5 0 0 0 5 5h1a.5.5 0 0 0 0-1h-1a.5.5 0 0 0 0 1" />
+                </svg>
+                <span>WhatsApp</span>
+              </button>
 
               {!isCanceled ? (
                 <button
@@ -1598,8 +1809,9 @@ function AtendimentoDetailContent() {
                   >
                     {editGeoSuggestions.length === 0 ? (
                       <p className="text-[11px] text-[#78716C] py-2 px-2">
-                        Nenhum endereço encontrado. Tente digitar o nome da rua
-                        ou CEP.
+                        {isIncompleteCepQuery(trimmedEditStreetQuery)
+                          ? "Digite os 8 dígitos do CEP para localizar o endereço exato."
+                          : "Nenhum endereço encontrado. Tente digitar o nome da rua ou o CEP completo."}
                       </p>
                     ) : (
                       editGeoSuggestions.map((item) => (
@@ -1862,6 +2074,141 @@ function AtendimentoDetailContent() {
           </button>
         </div>
       </AnimatedModal>
+
+      {/* Confirm Complete Modal */}
+      <AnimatedModal
+        open={confirmCompleteModal}
+        onClose={() => {
+          if (busyAction !== "concluido") setConfirmCompleteModal(false);
+        }}
+        roundedClass="rounded-[32px]"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-[#10B981]/15 text-[#059669] flex items-center justify-center shrink-0">
+              {appointment.loyaltyFreeMaintenanceUsed ? (
+                <CheckCircle2 className="w-5 h-5 stroke-[2.2]" />
+              ) : (
+                <QrCode className="w-5 h-5 stroke-[2.2]" />
+              )}
+            </div>
+            <div>
+              <h3 className="text-[17px] font-extrabold text-[#111111] leading-snug">
+                {appointment.loyaltyFreeMaintenanceUsed
+                  ? "Concluir atendimento?"
+                  : "Concluir e gerar QR Code?"}
+              </h3>
+              <p className="text-xs text-[#78716C] mt-0.5">
+                {appointment.loyaltyFreeMaintenanceUsed
+                  ? "Cortesia do Cartão Fidelidade — será finalizado sem gerar novo QR Code."
+                  : "O atendimento será concluído e o QR Code Fidelidade será gerado na tela."}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busyAction === "concluido"}
+            onClick={() => setConfirmCompleteModal(false)}
+            aria-label="Fechar"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-[#78716C] hover:bg-black/5 smooth-press cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 rounded-[22px] bg-[#FAF8F5] border border-[#EFECE6] space-y-3">
+          <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E5DFD5]">
+            <div>
+              <span className="block text-[9px] font-bold uppercase tracking-[0.08em] text-[#78716C]">
+                PROCEDIMENTO
+              </span>
+              <h4 className="text-sm font-extrabold text-[#111111] mt-0.5">
+                {appointment.serviceName}
+              </h4>
+            </div>
+            <span
+              className={`text-sm font-extrabold shrink-0 ${
+                appointment.loyaltyFreeMaintenanceUsed &&
+                appointment.price === 0
+                  ? "text-[#059669]"
+                  : "text-[#111111]"
+              }`}
+            >
+              {appointment.loyaltyFreeMaintenanceUsed && appointment.price === 0
+                ? "GRÁTIS 🎁"
+                : formatBRL(appointment.price)}
+            </span>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-2.5">
+              <Calendar className="w-4 h-4 text-[#111111] shrink-0 stroke-[2]" />
+              <div>
+                <span className="block text-[9px] font-bold uppercase tracking-[0.08em] text-[#78716C]">
+                  DATA & HORÁRIO
+                </span>
+                <p className="text-[13px] font-semibold text-[#111111]">
+                  {formatFullDatePT(appointment.date)} às {appointment.time}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <User className="w-4 h-4 text-[#111111] shrink-0 stroke-[2]" />
+              <div>
+                <span className="block text-[9px] font-bold uppercase tracking-[0.08em] text-[#78716C]">
+                  CLIENTE
+                </span>
+                <p className="text-[13px] font-semibold text-[#111111]">
+                  {appointment.clientName} •{" "}
+                  {formatPhoneBR(appointment.clientPhone)}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-2.5 pt-1">
+          <button
+            type="button"
+            disabled={busyAction === "concluido"}
+            onClick={() => updateStatus("concluido")}
+            className="w-full py-4 px-5 rounded-[18px] bg-[#141519] hover:bg-zinc-800 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md smooth-press cursor-pointer disabled:opacity-50"
+          >
+            {busyAction === "concluido" ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Check className="w-4 h-4 text-[#10B981] stroke-[2.5]" />
+            )}
+            <span>
+              {appointment.loyaltyFreeMaintenanceUsed
+                ? "Confirmar e Concluir"
+                : "Confirmar e Gerar QR Code"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={busyAction === "concluido"}
+            onClick={() => setConfirmCompleteModal(false)}
+            className="w-full py-2 text-center text-xs font-semibold text-[#57534E] hover:text-[#111111] cursor-pointer"
+          >
+            Voltar
+          </button>
+        </div>
+      </AnimatedModal>
+
+      <LoyaltyQrModal
+        token={activeQrToken}
+        onClose={() => setActiveQrToken(null)}
+        onRedeemed={() => {
+          loadAppointment();
+          showToast("Cliente escaneou o QR Code e preencheu o cartão!");
+        }}
+        onCanceled={() => {
+          loadAppointment();
+          showToast("QR Code cancelado.");
+        }}
+      />
     </div>
   );
 }

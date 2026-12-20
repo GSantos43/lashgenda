@@ -2,6 +2,7 @@ export type AdminBottomTab =
   | "inicio"
   | "catalogo"
   | "agenda"
+  | "clientes"
   | "configuracoes";
 export type AdminAgendaSubTab = "agenda" | "horarios" | "configuracoes";
 export type AdminConfigSubTab = "linktree" | "financeiro" | "clientes";
@@ -33,6 +34,7 @@ const VALID_BOTTOM_TABS = new Set<AdminBottomTab>([
   "inicio",
   "catalogo",
   "agenda",
+  "clientes",
   "configuracoes",
 ]);
 const VALID_AGENDA_SUB_TABS = new Set<AdminAgendaSubTab>([

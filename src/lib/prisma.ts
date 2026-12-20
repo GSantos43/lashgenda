@@ -5,7 +5,7 @@ const globalForPrisma = globalThis as unknown as {
   prismaSchemaVersion: number | undefined;
 };
 
-const PRISMA_SCHEMA_VERSION = 3;
+const PRISMA_SCHEMA_VERSION = 4;
 
 function getRuntimeDatabaseUrl(): string | undefined {
   const databaseUrl = process.env.DATABASE_URL;
@@ -165,13 +165,22 @@ export async function ensureSeedData() {
           order: 4,
         },
         {
+          title: "🎁 Meu Cartão Fidelidade",
+          subtitle: "Acompanhe seus carimbos e seu procedimento gratuito",
+          url: "/fidelidade",
+          icon: "sparkles",
+          highlight: false,
+          active: true,
+          order: 5,
+        },
+        {
           title: "📍 Como Chegar no Estúdio",
           subtitle: "Av. Paulista, 1000 - Sala 402, Jardins - São Paulo/SP",
           url: "https://maps.google.com/?q=Av.+Paulista+1000+Sao+Paulo",
           icon: "map-pin",
           highlight: false,
           active: false,
-          order: 5,
+          order: 6,
         },
       ],
     });

@@ -23,6 +23,244 @@ export interface ParsedGeoapifyAddress {
 
 export const GEOAPIFY_FALLBACK_KEY = "3b4d69632b19443ba05956f3a749ebdb";
 
+const CEP_EXACT_PATTERN = /^\d{5}-?\d{3}$/;
+const CEP_PARTIAL_CHARS_PATTERN = /^[\d.\-\s]+$/;
+
+export function formatBrazilianCep(digits: string): string {
+  const clean = (digits || "").replace(/\D/g, "");
+  if (clean.length !== 8) return clean;
+  return `${clean.slice(0, 5)}-${clean.slice(5)}`;
+}
+
+/**
+ * Extracts a complete 8-digit Brazilian CEP when the user enters a CEP query
+ * (e.g. "45078-212", "45078212", "CEP 45078-212"). Returns null otherwise.
+ */
+export function extractBrazilianCep(query: string): string | null {
+  const trimmed = (query || "")
+    .trim()
+    .replace(/^cep\s*:?\s*/i, "")
+    .trim();
+  if (!trimmed) return null;
+  if (CEP_EXACT_PATTERN.test(trimmed)) {
+    return trimmed.replace(/\D/g, "");
+  }
+  const digitsOnly = trimmed.replace(/\D/g, "");
+  if (digitsOnly.length === 8 && CEP_PARTIAL_CHARS_PATTERN.test(trimmed)) {
+    return digitsOnly;
+  }
+  return null;
+}
+
+/**
+ * True when the user is mid-typing a numeric CEP (fewer than 8 digits, no letters).
+ * Prevents Geoapify from fuzzy-matching incomplete CEP digits to wrong neighborhoods.
+ */
+export function isIncompleteCepQuery(query: string): boolean {
+  const trimmed = (query || "")
+    .trim()
+    .replace(/^cep\s*:?\s*/i, "")
+    .trim();
+  if (!trimmed) return false;
+  if (!CEP_PARTIAL_CHARS_PATTERN.test(trimmed)) return false;
+  const digits = trimmed.replace(/\D/g, "");
+  return digits.length >= 1 && digits.length < 8;
+}
+
+export function mapViaCepToSuggestion(
+  raw: unknown,
+  fallbackCepDigits?: string
+): GeoapifyAddressSuggestion | null {
+  if (!raw || typeof raw !== "object") return null;
+  const data = raw as Record<string, unknown>;
+  if (data.erro === true || data.erro === "true") return null;
+
+  const cepDigits = String(data.cep || fallbackCepDigits || "").replace(
+    /\D/g,
+    ""
+  );
+  const postcode = formatBrazilianCep(cepDigits);
+  const street = String(data.logradouro || "").trim();
+  const suburb = String(data.bairro || "").trim();
+  const city = String(data.localidade || "").trim();
+  const state = String(data.uf || "").trim().toUpperCase();
+
+  if (!city && !street && !suburb) return null;
+
+  const line1 = street || suburb || (city && state ? `${city} - ${state}` : city);
+  const line2 = [
+    street ? suburb : "",
+    city && state ? `${city} - ${state}` : city || state,
+    postcode,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+  const formatted = [line1, line2].filter(Boolean).join(" - ");
+
+  return {
+    placeId: `cep-${cepDigits || postcode}`,
+    street: line1,
+    suburb,
+    city,
+    state,
+    postcode,
+    line1,
+    line2,
+    formatted,
+  };
+}
+
+export function mapBrasilApiCepToSuggestion(
+  raw: unknown,
+  fallbackCepDigits?: string
+): GeoapifyAddressSuggestion | null {
+  if (!raw || typeof raw !== "object") return null;
+  const data = raw as Record<string, unknown>;
+  if (!data.city && !data.street && !data.neighborhood) return null;
+
+  const cepDigits = String(data.cep || fallbackCepDigits || "").replace(
+    /\D/g,
+    ""
+  );
+  const postcode = formatBrazilianCep(cepDigits);
+  const street = String(data.street || "").trim();
+  const suburb = String(data.neighborhood || "").trim();
+  const city = String(data.city || "").trim();
+  const state = String(data.state || "").trim().toUpperCase();
+
+  const line1 = street || suburb || (city && state ? `${city} - ${state}` : city);
+  const line2 = [
+    street ? suburb : "",
+    city && state ? `${city} - ${state}` : city || state,
+    postcode,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+  const formatted = [line1, line2].filter(Boolean).join(" - ");
+
+  return {
+    placeId: `cep-${cepDigits || postcode}`,
+    street: line1,
+    suburb,
+    city,
+    state,
+    postcode,
+    line1,
+    line2,
+    formatted,
+  };
+}
+
+export interface SearchAddressOptions {
+  apiKey?: string;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Resolves an 8-digit Brazilian CEP using official Correios-backed APIs
+ * (ViaCEP primary + BrasilAPI v2 fallback).
+ */
+export async function lookupBrazilianCep(
+  cepDigits: string,
+  options: Pick<SearchAddressOptions, "signal" | "fetchImpl"> = {}
+): Promise<{ suggestion: GeoapifyAddressSuggestion | null; authoritativeNotFound: boolean }> {
+  const fetchFn = options.fetchImpl ?? fetch;
+  const cleanDigits = cepDigits.replace(/\D/g, "");
+  if (cleanDigits.length !== 8) {
+    return { suggestion: null, authoritativeNotFound: true };
+  }
+
+  let viaCepNotFound = false;
+
+  try {
+    const viaRes = await fetchFn(
+      `https://viacep.com.br/ws/${cleanDigits}/json/`,
+      { signal: options.signal }
+    );
+    if (viaRes.ok) {
+      const viaData = await viaRes.json();
+      if (viaData && (viaData.erro === true || viaData.erro === "true")) {
+        viaCepNotFound = true;
+      } else {
+        const mapped = mapViaCepToSuggestion(viaData, cleanDigits);
+        if (mapped) {
+          return { suggestion: mapped, authoritativeNotFound: false };
+        }
+      }
+    }
+  } catch (err) {
+    if ((err as { name?: string })?.name === "AbortError") {
+      throw err;
+    }
+  }
+
+  // Secondary fallback: BrasilAPI v2 (Correios / OpenCEP / ViaCEP)
+  try {
+    const brRes = await fetchFn(
+      `https://brasilapi.com.br/api/cep/v2/${cleanDigits}`,
+      { signal: options.signal }
+    );
+    if (brRes.ok) {
+      const brData = await brRes.json();
+      const mapped = mapBrasilApiCepToSuggestion(brData, cleanDigits);
+      if (mapped) {
+        return { suggestion: mapped, authoritativeNotFound: false };
+      }
+    } else if (brRes.status === 404) {
+      return { suggestion: null, authoritativeNotFound: true };
+    }
+  } catch (err) {
+    if ((err as { name?: string })?.name === "AbortError") {
+      throw err;
+    }
+  }
+
+  return { suggestion: null, authoritativeNotFound: viaCepNotFound };
+}
+
+/**
+ * Unified address autocomplete:
+ * - For complete Brazilian CEPs (8 digits): uses ViaCEP + BrasilAPI (official Correios data)
+ *   so street name and neighborhood are always accurate.
+ * - For incomplete CEP digits: returns empty list without firing bogus fuzzy Geoapify calls.
+ * - For street / neighborhood text queries: uses Geoapify autocomplete scoped to Vitória da Conquista - BA.
+ */
+export async function searchAddressSuggestions(
+  query: string,
+  options: SearchAddressOptions = {}
+): Promise<GeoapifyAddressSuggestion[]> {
+  const trimmed = (query || "").trim();
+  if (trimmed.length < 3) return [];
+
+  if (isIncompleteCepQuery(trimmed)) {
+    return [];
+  }
+
+  const fetchFn = options.fetchImpl ?? fetch;
+  const cepDigits = extractBrazilianCep(trimmed);
+  if (cepDigits) {
+    const { suggestion, authoritativeNotFound } = await lookupBrazilianCep(
+      cepDigits,
+      { signal: options.signal, fetchImpl: fetchFn }
+    );
+    if (suggestion) {
+      return [suggestion];
+    }
+    if (authoritativeNotFound) {
+      return [];
+    }
+  }
+
+  const url = buildGeoapifyAutocompleteUrl(trimmed, options.apiKey);
+  const res = await fetchFn(url, { signal: options.signal });
+  if (!res.ok) return [];
+  const data = await res.json();
+  return mapGeoapifyAutocompleteResults(data?.results);
+}
+
 // Scoped strictly to Vitória da Conquista - BA (25km radius around city center -14.8619, -40.8442)
 export function buildGeoapifyAutocompleteUrl(
   query: string,

@@ -21,6 +21,14 @@ import {
   isRemovalServiceName,
   resolveRemovalAddon,
 } from "@/lib/removal-addon";
+import {
+  ensureClientFromAppointmentsByPhone,
+  upsertClientByPhone,
+} from "@/lib/loyalty-server";
+import {
+  LOYALTY_STAMPS_PER_REWARD,
+  getCardVisualProgress,
+} from "@/lib/loyalty";
 
 
 export async function GET(req: NextRequest) {
@@ -36,15 +44,44 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const appointments = await prisma.appointment.findMany({
-      where: {
-        clientPhone: phone,
-        status: "agendado",
-      },
-      orderBy: [{ date: "asc" }, { time: "asc" }],
-    });
+    await ensureClientFromAppointmentsByPhone(phone).catch(() => null);
 
-    return NextResponse.json({ appointments });
+    const [appointments, client] = await Promise.all([
+      prisma.appointment.findMany({
+        where: {
+          clientPhone: phone,
+          status: "agendado",
+        },
+        orderBy: [{ date: "asc" }, { time: "asc" }],
+      }),
+      prisma.client.findUnique({
+        where: { phone },
+        select: {
+          id: true,
+          name: true,
+          phone: true,
+          loyaltyStampsTotal: true,
+          loyaltyCurrentStamps: true,
+          freeMaintenancesAvailable: true,
+          freeMaintenancesRedeemed: true,
+        },
+      }),
+    ]);
+
+    const clientLoyalty = client
+      ? {
+          clientName: client.name,
+          phone: client.phone,
+          loyaltyStampsTotal: client.loyaltyStampsTotal,
+          loyaltyCurrentStamps: client.loyaltyCurrentStamps,
+          freeMaintenancesAvailable: client.freeMaintenancesAvailable,
+          freeMaintenancesRedeemed: client.freeMaintenancesRedeemed,
+          stampsPerReward: LOYALTY_STAMPS_PER_REWARD,
+          ...getCardVisualProgress(client),
+        }
+      : null;
+
+    return NextResponse.json({ appointments, clientLoyalty });
   } catch (error) {
     console.error("Error in GET /api/appointments:", error);
     return NextResponse.json(
@@ -66,6 +103,7 @@ export async function POST(req: NextRequest) {
       clientAddress,
       clientNotes,
       includeRemoval,
+      useFreeProcedure,
     } = body;
 
     if (!serviceId || !date || !time || !clientName || !clientPhone || !clientAddress?.trim()) {
@@ -213,8 +251,51 @@ export async function POST(req: NextRequest) {
         service.name,
         effectiveIncludeRemoval
       );
+
+      const clientRecord = await upsertClientByPhone(tx, {
+        phone: normalizedPhone,
+        name: clientName.trim(),
+        address: (clientAddress || "").trim(),
+        notes: (clientNotes || "").trim(),
+      });
+
+      const wantsFreeProcedure = Boolean(useFreeProcedure);
+      let redeemedFreeProcedure = false;
+
+      if (wantsFreeProcedure) {
+        if (!clientRecord) {
+          return {
+            error:
+              "Não foi possível localizar seu cartão fidelidade para este número.",
+            status: 400,
+          };
+        }
+
+        const claimed = await tx.client.updateMany({
+          where: {
+            id: clientRecord.id,
+            freeMaintenancesAvailable: { gt: 0 },
+          },
+          data: {
+            freeMaintenancesAvailable: { decrement: 1 },
+            freeMaintenancesRedeemed: { increment: 1 },
+          },
+        });
+
+        if (claimed.count !== 1) {
+          return {
+            error:
+              "Você não possui procedimento gratuito disponível no cartão fidelidade.",
+            status: 409,
+          };
+        }
+
+        redeemedFreeProcedure = true;
+      }
+
+      const baseProcedurePrice = redeemedFreeProcedure ? 0 : service.price;
       const finalPrice = calculateTotalWithRemoval(
-        service.price,
+        baseProcedurePrice,
         effectiveIncludeRemoval,
         removalPrice,
         service.name
@@ -223,6 +304,7 @@ export async function POST(req: NextRequest) {
       const created = await tx.appointment.create({
         data: {
           service: { connect: { id: service.id } },
+          ...(clientRecord ? { client: { connect: { id: clientRecord.id } } } : {}),
           serviceName: finalServiceName,
           price: finalPrice,
           duration: service.duration,
@@ -233,11 +315,32 @@ export async function POST(req: NextRequest) {
           clientAddress: (clientAddress || "").trim(),
           clientNotes: (clientNotes || "").trim(),
           status: "agendado",
+          loyaltyFreeMaintenanceUsed: redeemedFreeProcedure,
         },
       });
 
+      if (redeemedFreeProcedure && clientRecord) {
+        await tx.loyaltyEvent.create({
+          data: {
+            clientId: clientRecord.id,
+            type: "reward_redeemed",
+            deltaStamps: 0,
+            deltaRewards: -1,
+            appointmentId: created.id,
+            tokenId: null,
+            serviceName: finalServiceName,
+            note: "Procedimento gratuito resgatado no agendamento online (R$ 0,00)",
+          },
+        });
+      }
+
       const formattedDate = normalizedDate.split("-").reverse().join("/");
-      const msg = `✨ *Novo Agendamento Confirmado!*\n\n👩 *Cliente:* ${clientName.trim()}\n💆‍♀️ *Procedimento:* ${finalServiceName} (${formatCurrencyBR(finalPrice)})\n📅 *Data:* ${formattedDate} às *${normalizedTime}*\n📍 *Endereço (Domicílio):* ${(clientAddress || "").trim()}`;
+      const priceLabel = redeemedFreeProcedure
+        ? finalPrice === 0
+          ? "GRÁTIS 🎁"
+          : `${formatCurrencyBR(finalPrice)} (Procedimento Grátis 🎁)`
+        : formatCurrencyBR(finalPrice);
+      const msg = `✨ *Novo Agendamento Confirmado!*\n\n👩 *Cliente:* ${clientName.trim()}\n💆‍♀️ *Procedimento:* ${finalServiceName} (${priceLabel})\n📅 *Data:* ${formattedDate} às *${normalizedTime}*\n📍 *Endereço (Domicílio):* ${(clientAddress || "").trim()}`;
 
       await tx.whatsappEvent.create({
         data: {
@@ -430,6 +533,8 @@ export async function PATCH(req: NextRequest) {
         };
       }
 
+      const shouldRefundLoyalty = Boolean(appointment.loyaltyFreeMaintenanceUsed);
+
       const updated = await tx.appointment.update({
         where: { id: appointment.id },
         data: {
@@ -438,8 +543,44 @@ export async function PATCH(req: NextRequest) {
             cancelReason || "Cancelado pela cliente via site"
           ).trim(),
           canceledBy: "cliente",
+          ...(shouldRefundLoyalty ? { loyaltyFreeMaintenanceUsed: false } : {}),
         },
       });
+
+      let loyaltyRefunded = false;
+      if (shouldRefundLoyalty) {
+        const targetClient = appointment.clientId
+          ? await tx.client.findUnique({ where: { id: appointment.clientId } })
+          : await tx.client.findUnique({
+              where: { phone: normalizePhone(appointment.clientPhone) },
+            });
+
+        if (targetClient) {
+          await tx.client.update({
+            where: { id: targetClient.id },
+            data: {
+              freeMaintenancesAvailable: { increment: 1 },
+              freeMaintenancesRedeemed: Math.max(
+                0,
+                targetClient.freeMaintenancesRedeemed - 1
+              ),
+            },
+          });
+          await tx.loyaltyEvent.create({
+            data: {
+              clientId: targetClient.id,
+              type: "reward_refunded",
+              deltaStamps: 0,
+              deltaRewards: 1,
+              appointmentId: appointment.id,
+              tokenId: null,
+              serviceName: appointment.serviceName,
+              note: "Crédito devolvido automaticamente após cancelamento do agendamento",
+            },
+          });
+          loyaltyRefunded = true;
+        }
+      }
 
       const formattedDate = appointment.date.split("-").reverse().join("/");
       await tx.whatsappEvent.create({
@@ -455,7 +596,7 @@ export async function PATCH(req: NextRequest) {
         },
       });
 
-      return { appointment, updated, formattedDate };
+      return { appointment, updated, formattedDate, loyaltyRefunded };
     });
 
     if ("error" in cancelResult) {
@@ -465,7 +606,7 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    const { appointment, updated, formattedDate } = cancelResult;
+    const { appointment, updated, formattedDate, loyaltyRefunded } = cancelResult;
 
     await sendAdminPush({
       title: "Agendamento cancelado",
@@ -478,7 +619,10 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json({
       appointment: updated,
-      message: "Horário desmarcado com sucesso.",
+      loyaltyRefunded,
+      message: loyaltyRefunded
+        ? "Horário desmarcado e seu Procedimento Gratuito foi devolvido ao cartão!"
+        : "Horário desmarcado com sucesso.",
     });
   } catch (error) {
     console.error("Error in PATCH /api/appointments:", error);

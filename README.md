@@ -44,6 +44,17 @@ usar **Compartilhar → Adicionar à Tela de Início**, abrir o ícone instalado
 então tocar no sino riscado do painel para permitir as notificações. Em abas
 comuns do Safari no iPhone/iPad, a Apple não permite o pedido de permissão.
 
+### Resumo matinal automático (8h BRT)
+
+O arquivo `vercel.json` agenda uma execução diária às `11:00 UTC` (`08:00` no
+horário de Brasília) chamando `/api/cron/morning-summary` para enviar o resumo
+de atendimentos do dia por Web Push. Defina a variável abaixo na Vercel para a
+autenticação automática do cron:
+
+```env
+CRON_SECRET="<string-aleatoria-segura>"
+```
+
 First, run the development server:
 
 ```bash

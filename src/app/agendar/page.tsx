@@ -28,11 +28,18 @@ import {
   Smile,
   Sparkles,
   MapPin,
+  Gift,
 } from "lucide-react";
 import { DatePicker } from "@/components/DatePicker";
 import { AnimatedModal } from "@/components/AnimatedModal";
 import { ScrollArea } from "@/components/ScrollArea";
+import { LoyaltyCardVisual } from "@/components/LoyaltyCardVisual";
 import { useNavigationLoader } from "@/components/NavigationLoader";
+import { CLIENT_LOYALTY_PHONE_STORAGE_KEY } from "@/lib/loyalty";
+import {
+  isIncompleteCepQuery,
+  searchAddressSuggestions,
+} from "@/lib/geoapify-address";
 import {
   buildEditableTimeOptions,
   hasAppointmentEditChanges,
@@ -88,6 +95,7 @@ interface ClientAppointment {
   clientPhone: string;
   clientAddress?: string;
   status: string;
+  loyaltyFreeMaintenanceUsed?: boolean;
 }
 
 const MONTHS_PT = [
@@ -351,6 +359,19 @@ function AgendarContent() {
     setGeoSuggestions([]);
     setShowGeoDropdown(false);
     setClientNotes("");
+    setAvailableFreeProcedures(0);
+    setUseFreeProcedure(false);
+    if (rewardNotifyAutoHideTimerRef.current) {
+      clearTimeout(rewardNotifyAutoHideTimerRef.current);
+      rewardNotifyAutoHideTimerRef.current = null;
+    }
+    if (rewardNotifyExitTimerRef.current) {
+      clearTimeout(rewardNotifyExitTimerRef.current);
+      rewardNotifyExitTimerRef.current = null;
+    }
+    setRewardNotifyVisible(false);
+    setRewardNotify(null);
+    lastNotifiedRewardPhoneRef.current = "";
   };
 
   useEffect(() => {
@@ -392,6 +413,23 @@ function AgendarContent() {
   const [selectedTime, setSelectedTime] = useState<string>("");
   const [clientName, setClientName] = useState<string>("");
   const [clientPhone, setClientPhone] = useState<string>("");
+  const [availableFreeProcedures, setAvailableFreeProcedures] =
+    useState<number>(0);
+  const [useFreeProcedure, setUseFreeProcedure] = useState<boolean>(false);
+  const [rewardNotify, setRewardNotify] = useState<{
+    firstName: string;
+    available: number;
+  } | null>(null);
+  const [rewardNotifyVisible, setRewardNotifyVisible] =
+    useState<boolean>(false);
+  const rewardNotifyExitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const rewardNotifyAutoHideTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  const lastNotifiedRewardPhoneRef = useRef<string>("");
+  const rewardSwitchRef = useRef<HTMLButtonElement | null>(null);
   const [clientAddress, setClientAddress] = useState<string>("");
   const [addressStreetQuery, setAddressStreetQuery] = useState<string>("");
   const [addressNumber, setAddressNumber] = useState<string>("");
@@ -445,6 +483,14 @@ function AgendarContent() {
   const [lookupResults, setLookupResults] = useState<
     ClientAppointment[] | null
   >(null);
+  const [lookupLoyalty, setLookupLoyalty] = useState<{
+    clientName: string;
+    phone: string;
+    loyaltyStampsTotal: number;
+    loyaltyCurrentStamps: number;
+    freeMaintenancesAvailable: number;
+    freeMaintenancesRedeemed: number;
+  } | null>(null);
   const [lookupError, setLookupError] = useState<string>("");
   const [lookupFeedback, setLookupFeedback] = useState<string>("");
   const [cancelingId, setCancelingId] = useState<number | null>(null);
@@ -879,11 +925,23 @@ function AgendarContent() {
   const selectedService = services.find(
     (s) => String(s.id) === String(selectedServiceId)
   );
+  const effectiveUseFreeProcedure =
+    useFreeProcedure && availableFreeProcedures > 0;
   const isSelectedServiceRemoval = isRemovalServiceName(selectedService?.name);
   const effectiveIncludeRemoval = includeRemoval && !isSelectedServiceRemoval;
-  const bookingTotalPrice = selectedService
+  const bookingGrossSubtotal = selectedService
     ? calculateTotalWithRemoval(
         selectedService.price,
+        effectiveIncludeRemoval,
+        removalAddon.price,
+        selectedService.name
+      )
+    : 0;
+  const loyaltyDiscountAmount =
+    selectedService && effectiveUseFreeProcedure ? selectedService.price : 0;
+  const bookingTotalPrice = selectedService
+    ? calculateTotalWithRemoval(
+        effectiveUseFreeProcedure ? 0 : selectedService.price,
         effectiveIncludeRemoval,
         removalAddon.price,
         selectedService.name
@@ -933,7 +991,7 @@ function AgendarContent() {
     setClientAddress(full);
   }, [addressVerifiedBase, addressNumber, addressComplement]);
 
-  // Debounced Geoapify address autocomplete
+  // Debounced address autocomplete (official Correios CEP via ViaCEP/BrasilAPI + Geoapify for streets)
   useEffect(() => {
     const q = addressStreetQuery.trim();
     if (
@@ -944,7 +1002,7 @@ function AgendarContent() {
       setLoadingGeo(false);
       return;
     }
-    if (q.length < 3) {
+    if (q.length < 3 || isIncompleteCepQuery(q)) {
       setGeoSuggestions([]);
       setLoadingGeo(false);
       return;
@@ -954,70 +1012,19 @@ function AgendarContent() {
     const timer = setTimeout(async () => {
       try {
         setLoadingGeo(true);
-        const apiKey =
-          process.env.NEXT_PUBLIC_GEOAPIFY_KEY ||
-          "3b4d69632b19443ba05956f3a749ebdb";
-        // Scoped strictly to Vitória da Conquista - BA (25km radius around city center -14.8619, -40.8442)
-        const url = `https://api.geoapify.com/v1/geocode/autocomplete?text=${encodeURIComponent(
-          q
-        )}&lang=pt&filter=circle:-40.8442,-14.8619,25000&bias=proximity:-40.8442,-14.8619&limit=6&format=json&apiKey=${apiKey}`;
-
-        const res = await fetch(url, { signal: controller.signal });
-        if (!res.ok) {
-          setGeoSuggestions([]);
-          return;
+        const mapped = await searchAddressSuggestions(q, {
+          apiKey: process.env.NEXT_PUBLIC_GEOAPIFY_KEY,
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          setGeoSuggestions(mapped);
         }
-        const data = await res.json();
-        const rawList = Array.isArray(data?.results) ? data.results : [];
-        const mapped = rawList
-          .map((item: Record<string, unknown>, idx: number) => {
-            const street = String(
-              item.street || item.name || item.address_line1 || ""
-            ).trim();
-            const suburb = String(
-              item.suburb || item.district || item.quarter || ""
-            ).trim();
-            const city = String(
-              item.city || item.town || item.municipality || ""
-            ).trim();
-            const state = String(item.state_code || item.state || "").trim();
-            const postcode = String(item.postcode || "").trim();
-            const formatted = String(item.formatted || "").trim();
-            const line1 = String(
-              item.address_line1 || street || formatted
-            ).trim();
-            const line2 = String(
-              item.address_line2 ||
-                [suburb, city && state ? `${city} - ${state}` : city, postcode]
-                  .filter(Boolean)
-                  .join(", ")
-            ).trim();
-            const housenumber = item.housenumber
-              ? String(item.housenumber).trim()
-              : undefined;
-
-            return {
-              placeId: String(item.place_id || `${line1}-${idx}`),
-              street: street || line1,
-              suburb,
-              city,
-              state,
-              postcode,
-              line1,
-              line2,
-              formatted: formatted || `${line1}, ${line2}`,
-              housenumber,
-            };
-          })
-          .filter(
-            (item: { line1: string }) => Boolean(item.line1)
-          );
-
-        setGeoSuggestions(mapped);
       } catch {
         // ignore abort errors
       } finally {
-        setLoadingGeo(false);
+        if (!controller.signal.aborted) {
+          setLoadingGeo(false);
+        }
       }
     }, 280);
 
@@ -1026,6 +1033,103 @@ function AgendarContent() {
       controller.abort();
     };
   }, [addressStreetQuery, addressVerifiedBase]);
+
+  const dismissRewardNotify = () => {
+    if (rewardNotifyAutoHideTimerRef.current) {
+      clearTimeout(rewardNotifyAutoHideTimerRef.current);
+      rewardNotifyAutoHideTimerRef.current = null;
+    }
+    if (rewardNotifyExitTimerRef.current) {
+      clearTimeout(rewardNotifyExitTimerRef.current);
+      rewardNotifyExitTimerRef.current = null;
+    }
+    setRewardNotifyVisible(false);
+    rewardNotifyExitTimerRef.current = setTimeout(() => {
+      setRewardNotify(null);
+      rewardNotifyExitTimerRef.current = null;
+    }, 320);
+  };
+
+  const showRewardNotify = (payload: {
+    firstName: string;
+    available: number;
+  }) => {
+    if (rewardNotifyAutoHideTimerRef.current) {
+      clearTimeout(rewardNotifyAutoHideTimerRef.current);
+      rewardNotifyAutoHideTimerRef.current = null;
+    }
+    if (rewardNotifyExitTimerRef.current) {
+      clearTimeout(rewardNotifyExitTimerRef.current);
+      rewardNotifyExitTimerRef.current = null;
+    }
+    setRewardNotifyVisible(false);
+    setRewardNotify(payload);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        setRewardNotifyVisible(true);
+      });
+    });
+    rewardNotifyAutoHideTimerRef.current = setTimeout(() => {
+      dismissRewardNotify();
+    }, 6500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (rewardNotifyAutoHideTimerRef.current) {
+        clearTimeout(rewardNotifyAutoHideTimerRef.current);
+      }
+      if (rewardNotifyExitTimerRef.current) {
+        clearTimeout(rewardNotifyExitTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Check if client phone has an available Free Procedure on their loyalty card
+  useEffect(() => {
+    if (phoneDigits.length < 10 || phoneDigits.length > 11) {
+      setAvailableFreeProcedures(0);
+      setUseFreeProcedure(false);
+      dismissRewardNotify();
+      lastNotifiedRewardPhoneRef.current = "";
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/loyalty?phone=${encodeURIComponent(phoneDigits)}`,
+          { cache: "no-store", signal: controller.signal }
+        );
+        if (!res.ok || controller.signal.aborted) return;
+        const data = await res.json();
+        if (controller.signal.aborted) return;
+
+        const avail = Number(data?.card?.freeMaintenancesAvailable) || 0;
+        setAvailableFreeProcedures(avail);
+        if (avail > 0) {
+          if (lastNotifiedRewardPhoneRef.current !== phoneDigits) {
+            lastNotifiedRewardPhoneRef.current = phoneDigits;
+            const rawName = String(data?.card?.clientName || "").trim();
+            const firstName = rawName ? rawName.split(/\s+/)[0] : "";
+            showRewardNotify({ firstName, available: avail });
+          }
+        } else {
+          setUseFreeProcedure(false);
+          dismissRewardNotify();
+          lastNotifiedRewardPhoneRef.current = "";
+        }
+      } catch {
+        // ignore abort or network error
+      }
+    }, 250);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [phoneDigits]);
 
   const isFormReady = Boolean(
     selectedServiceId &&
@@ -1096,6 +1200,7 @@ function AgendarContent() {
           clientPhone: digits,
           clientAddress: clientAddress.trim(),
           clientNotes: clientNotes.trim(),
+          useFreeProcedure: effectiveUseFreeProcedure,
         }),
       });
       const data = await res.json();
@@ -1142,6 +1247,17 @@ function AgendarContent() {
         return;
       }
       setLookupResults(data.appointments || []);
+      setLookupLoyalty(data.clientLoyalty || null);
+      if (data.clientLoyalty?.phone) {
+        try {
+          window.localStorage.setItem(
+            CLIENT_LOYALTY_PHONE_STORAGE_KEY,
+            data.clientLoyalty.phone
+          );
+        } catch {
+          // ignore storage errors
+        }
+      }
     } catch (err) {
       console.error(err);
       setLookupError("Não foi possível consultar agora.");
@@ -1167,6 +1283,21 @@ function AgendarContent() {
         setLookupResults((prev) =>
           prev ? prev.filter((item) => item.id !== appt.id) : []
         );
+        if (data.loyaltyRefunded) {
+          setLookupLoyalty((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  freeMaintenancesAvailable: prev.freeMaintenancesAvailable + 1,
+                  freeMaintenancesRedeemed: Math.max(
+                    0,
+                    prev.freeMaintenancesRedeemed - 1
+                  ),
+                }
+              : prev
+          );
+        }
+        setLookupFeedback(data.message || "Horário desmarcado com sucesso.");
         fetchSlotsForDate(selectedDate);
       } else {
         alert(data.error || "Erro ao desmarcar horário.");
@@ -1245,6 +1376,65 @@ function AgendarContent() {
             : "min-h-screen"
         } bg-[#FAF8F5] relative`}
       >
+        {/* TOP BLACK DROP-DOWN NOTIFICATION FOR AVAILABLE FREE PROCEDURE */}
+        {rewardNotify && !bookingSuccess && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{ top: "calc(env(safe-area-inset-top, 0px) + 12px)" }}
+            className="fixed inset-x-0 z-[90] flex justify-center px-3 pointer-events-none"
+          >
+            <div
+              style={{
+                transform: rewardNotifyVisible
+                  ? "translate3d(0, 0, 0)"
+                  : "translate3d(0, -140%, 0)",
+                opacity: rewardNotifyVisible ? 1 : 0,
+                transition: rewardNotifyVisible
+                  ? "transform 380ms cubic-bezier(0.16, 1, 0.3, 1), opacity 280ms ease-out"
+                  : "transform 300ms cubic-bezier(0.4, 0, 1, 1), opacity 240ms ease-in",
+              }}
+              className="pointer-events-auto w-full max-w-[416px] rounded-2xl bg-[#111111] text-[#FAF7F2] border border-[#C5A880]/45 px-3.5 py-3 shadow-[0_14px_36px_rgba(0,0,0,0.32)] flex items-center gap-3 will-change-transform"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setUseFreeProcedure(true);
+                  dismissRewardNotify();
+                  requestAnimationFrame(() => {
+                    rewardSwitchRef.current?.scrollIntoView({
+                      behavior: "smooth",
+                      block: "center",
+                    });
+                  });
+                }}
+                className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+              >
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#F4DFB4] via-[#DFC086] to-[#C5A880] text-[#111111] flex items-center justify-center shrink-0">
+                  <Gift className="w-4 h-4 stroke-[2.3]" />
+                </div>
+                <div className="min-w-0 leading-snug">
+                  <p className="text-[13px] font-extrabold text-[#FAF7F2]">
+                    {rewardNotify.firstName
+                      ? `Olá, ${rewardNotify.firstName}.`
+                      : "Olá!"}
+                  </p>
+                  <p className="text-xs font-semibold text-[#E5CCA2]">
+                    Resgate seu procedimento gratuito
+                  </p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={dismissRewardNotify}
+                aria-label="Fechar aviso"
+                className="w-7 h-7 rounded-full hover:bg-white/10 text-[#FAF7F2]/60 hover:text-[#FAF7F2] flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
         {/* TOP STICKY HEADER + STEPPER BAR (Figma Node 1-214) */}
         <header className="sticky top-0 z-30 bg-[#FAF8F5]/95 backdrop-blur-md border-b border-[#EFECE6]/80 animate-card">
           <div className="px-5 pt-5 pb-3 flex items-center justify-between">
@@ -1480,16 +1670,30 @@ function AgendarContent() {
               </div>
 
               <div className="p-4 rounded-2xl bg-[#F4F1EC] text-left space-y-2.5 text-xs">
-                <div className="flex justify-between">
+                {bookingSuccess.loyaltyFreeMaintenanceUsed && (
+                  <div className="pb-2.5 border-b border-[#E5E0D8] flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#18181B] text-[#F4DFB4] text-[10px] font-extrabold uppercase tracking-[0.05em] whitespace-nowrap shrink-0">
+                      <Gift className="w-3 h-3 shrink-0" />
+                      <span>Cartão Fidelidade</span>
+                    </span>
+                    <span className="text-[11px] font-extrabold text-[#059669] whitespace-nowrap text-right">
+                      Prêmio resgatado
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between gap-3">
                   <span className="text-[#78716C]">Procedimento:</span>
-                  <span className="font-bold text-[#111111]">
+                  <span className="font-bold text-[#111111] text-right">
                     {bookingSuccess.serviceName}
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#78716C]">Valor:</span>
                   <span className="font-extrabold text-[#111111]">
-                    {formatBRL(bookingSuccess.price)}
+                    {bookingSuccess.loyaltyFreeMaintenanceUsed &&
+                    bookingSuccess.price === 0
+                      ? "GRÁTIS 🎁"
+                      : formatBRL(bookingSuccess.price)}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -1609,9 +1813,23 @@ function AgendarContent() {
                       </h2>
                       {selectedService ? (
                         <div className="flex items-center gap-2 flex-wrap mt-0.5">
-                          <p className="text-[13px] font-bold text-[#111111]">
-                            {formatBRL(bookingTotalPrice)}
-                          </p>
+                          {effectiveUseFreeProcedure ? (
+                            <>
+                              <span className="text-[12px] font-semibold text-[#7D6B70] line-through">
+                                {formatBRL(selectedService.price)}
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-full bg-[#18181B] px-2.5 py-0.5 text-[11px] font-extrabold text-[#F4DFB4]">
+                                <Gift className="w-3 h-3" />
+                                {bookingTotalPrice === 0
+                                  ? "GRÁTIS"
+                                  : formatBRL(bookingTotalPrice)}
+                              </span>
+                            </>
+                          ) : (
+                            <p className="text-[13px] font-bold text-[#111111]">
+                              {formatBRL(bookingTotalPrice)}
+                            </p>
+                          )}
                           {effectiveIncludeRemoval && (
                             <span className="inline-flex items-center rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-bold text-[#574147]">
                               + {removalAddon.name}
@@ -1901,6 +2119,66 @@ function AgendarContent() {
                     </div>
                   </div>
 
+                  {/* OPÇÃO DE USAR PROCEDIMENTO GRATUITO (aparece logo após digitar o WhatsApp) */}
+                  {availableFreeProcedures > 0 && (
+                    <button
+                      ref={rewardSwitchRef}
+                      type="button"
+                      role="switch"
+                      aria-checked={effectiveUseFreeProcedure}
+                      onClick={() => setUseFreeProcedure((prev) => !prev)}
+                      className={`w-full p-4 rounded-[20px] border flex items-center justify-between gap-3 text-left transition-all smooth-press cursor-pointer animate-expand ${
+                        effectiveUseFreeProcedure
+                          ? "bg-[#18181B] border-[#C5A880] text-[#FAF7F2] shadow-md"
+                          : "bg-white border-[#C5A880]/55 text-[#111111] hover:bg-[#FAF8F5] shadow-[0_2px_10px_rgba(0,0,0,0.03)]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                            effectiveUseFreeProcedure
+                              ? "bg-gradient-to-br from-[#F4DFB4] via-[#DFC086] to-[#C5A880] text-[#111111]"
+                              : "bg-[#FCEEEF] text-[#B48A5A]"
+                          }`}
+                        >
+                          <Gift className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-extrabold">
+                            Usar Procedimento Gratuito (
+                            {availableFreeProcedures} disp.)
+                          </p>
+                          <p
+                            className={`text-[11px] leading-snug mt-0.5 ${
+                              effectiveUseFreeProcedure
+                                ? "text-[#FAF7F2]/75"
+                                : "text-[#78716C]"
+                            }`}
+                          >
+                            {effectiveUseFreeProcedure
+                              ? "Desconto de 100% aplicado no procedimento!"
+                              : "Toque para resgatar seu prêmio do Cartão Fidelidade (R$ 0,00)."}
+                          </p>
+                        </div>
+                      </div>
+                      <div
+                        className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                          effectiveUseFreeProcedure
+                            ? "bg-[#C5A880]"
+                            : "bg-[#E5E0D8]"
+                        }`}
+                      >
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                            effectiveUseFreeProcedure
+                              ? "translate-x-5"
+                              : "translate-x-0"
+                          }`}
+                        />
+                      </div>
+                    </button>
+                  )}
+
                   {/* ENDEREÇO PARA ATENDIMENTO A DOMICÍLIO (Geoapify Autocomplete + Número) */}
                   <div className="space-y-2.5">
                     <div className="px-4 py-3.5 rounded-[20px] bg-white shadow-[0_2px_10px_rgba(0,0,0,0.02)] smooth-card relative">
@@ -1995,8 +2273,9 @@ function AgendarContent() {
                           >
                             {geoSuggestions.length === 0 ? (
                               <p className="text-[11px] text-[#78716C] py-2 px-1">
-                                Nenhum endereço encontrado. Tente digitar o nome
-                                da rua com a cidade ou CEP.
+                                {isIncompleteCepQuery(addressStreetQuery)
+                                  ? "Digite os 8 dígitos do CEP para localizar o endereço exato (ex: 45078-212)."
+                                  : "Nenhum endereço encontrado. Tente digitar o nome da rua ou o CEP completo."}
                               </p>
                             ) : (
                               geoSuggestions.map((item) => (
@@ -2108,6 +2387,75 @@ function AgendarContent() {
                 </div>
               </section>
 
+              {/* SUBTOTAL DO AGENDAMENTO */}
+              {selectedService && (
+                <div className="p-4 rounded-[20px] bg-white border border-[#EFECE6] shadow-[0_2px_10px_rgba(0,0,0,0.02)] space-y-2 animate-card">
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span className="font-medium text-[#78716C] truncate">
+                      {selectedService.name}
+                    </span>
+                    <span
+                      className={`font-bold shrink-0 ${
+                        effectiveUseFreeProcedure
+                          ? "text-[#A8A29E] line-through"
+                          : "text-[#111111]"
+                      }`}
+                    >
+                      {formatBRL(selectedService.price)}
+                    </span>
+                  </div>
+
+                  {effectiveIncludeRemoval && (
+                    <div className="flex items-center justify-between gap-3 text-xs">
+                      <span className="font-medium text-[#78716C]">
+                        + {removalAddon.name}
+                      </span>
+                      <span className="font-bold text-[#111111] shrink-0">
+                        {formatBRL(removalAddon.price)}
+                      </span>
+                    </div>
+                  )}
+
+                  {effectiveUseFreeProcedure && (
+                    <div className="flex items-center justify-between gap-3 text-xs">
+                      <span className="font-bold text-[#059669] inline-flex items-center gap-1.5">
+                        <Gift className="w-3.5 h-3.5 shrink-0" />
+                        <span>Procedimento Gratuito (Fidelidade)</span>
+                      </span>
+                      <span className="font-extrabold text-[#059669] shrink-0">
+                        - {formatBRL(loyaltyDiscountAmount)}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-[#EFECE6] flex items-center justify-between gap-3">
+                    <span className="text-[11px] font-extrabold uppercase tracking-[0.08em] text-[#78716C]">
+                      Subtotal
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {effectiveUseFreeProcedure &&
+                        bookingGrossSubtotal > bookingTotalPrice && (
+                          <span className="text-xs font-semibold text-[#A8A29E] line-through">
+                            {formatBRL(bookingGrossSubtotal)}
+                          </span>
+                        )}
+                      {effectiveUseFreeProcedure && bookingTotalPrice === 0 ? (
+                        <span className="inline-flex items-center gap-1.5 text-[15px] font-extrabold text-[#059669]">
+                          <span>R$ 0,00</span>
+                          <span className="px-2 py-0.5 rounded-full bg-[#DCFCE7] text-[#047857] text-[10px] font-black uppercase tracking-wider">
+                            GRÁTIS
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-[16px] font-extrabold text-[#111111]">
+                          {formatBRL(bookingTotalPrice)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {bookingError && (
                 <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 flex items-center gap-2.5 text-xs text-red-700 font-semibold animate-expand">
                   <AlertCircle className="w-4 h-4 text-red-500 shrink-0" />
@@ -2130,13 +2478,25 @@ function AgendarContent() {
                   }`}
                 >
                   <span className="flex items-center gap-2.5 text-[14px] font-bold">
-                    <CalendarCheck className="w-5 h-5 text-white stroke-[2]" />
-                    <span>Confirmar Agendamento</span>
+                    {effectiveUseFreeProcedure ? (
+                      <Gift className="w-5 h-5 text-white stroke-[2]" />
+                    ) : (
+                      <CalendarCheck className="w-5 h-5 text-white stroke-[2]" />
+                    )}
+                    <span>
+                      {effectiveUseFreeProcedure
+                        ? "Confirmar Resgate Grátis"
+                        : "Confirmar Agendamento"}
+                    </span>
                   </span>
 
                   <span className="flex items-center gap-1.5 text-[16px] font-extrabold">
                     {selectedService && (
-                      <span>{formatBRLShort(selectedService.price)}</span>
+                      <span>
+                        {effectiveUseFreeProcedure && bookingTotalPrice === 0
+                          ? "GRÁTIS"
+                          : formatBRLShort(bookingTotalPrice)}
+                      </span>
                     )}
                     <ArrowRight className="w-4 h-4 stroke-[2.5]" />
                   </span>
@@ -2337,30 +2697,63 @@ function AgendarContent() {
                       {selectedService.name}
                     </h4>
                   </div>
-                  <span className="text-[15px] font-extrabold text-[#111111] shrink-0">
-                    {formatBRL(selectedService.price)}
-                  </span>
+                  <div className="text-right shrink-0">
+                    {effectiveUseFreeProcedure ? (
+                      <div className="flex flex-col items-end">
+                        <span className="text-[11px] font-semibold text-[#78716C] line-through">
+                          {formatBRL(selectedService.price)}
+                        </span>
+                        <span className="text-[14px] font-extrabold text-[#059669]">
+                          GRÁTIS 🎁
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="text-[15px] font-extrabold text-[#111111]">
+                        {formatBRL(selectedService.price)}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {effectiveIncludeRemoval && (
-                  <>
-                    <div className="flex items-center justify-between gap-3 text-[13px]">
-                      <span className="font-semibold text-[#574147]">
-                        + {removalAddon.name}
-                      </span>
-                      <span className="font-bold text-[#111111] shrink-0">
-                        {formatBRL(removalAddon.price)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#E5DFD5]/80">
-                      <span className="text-[11px] font-extrabold uppercase tracking-[0.08em] text-[#78716C]">
-                        TOTAL
-                      </span>
-                      <span className="text-[17px] font-extrabold text-[#111111] shrink-0">
-                        {formatBRL(bookingTotalPrice)}
-                      </span>
-                    </div>
-                  </>
+                  <div className="flex items-center justify-between gap-3 text-[13px]">
+                    <span className="font-semibold text-[#574147]">
+                      + {removalAddon.name}
+                    </span>
+                    <span className="font-bold text-[#111111] shrink-0">
+                      {formatBRL(removalAddon.price)}
+                    </span>
+                  </div>
+                )}
+
+                {effectiveUseFreeProcedure && (
+                  <div className="flex items-center justify-between gap-3 text-[13px]">
+                    <span className="font-bold text-[#059669]">
+                      Desconto Cartão Fidelidade
+                    </span>
+                    <span className="font-extrabold text-[#059669] shrink-0">
+                      - {formatBRL(loyaltyDiscountAmount)}
+                    </span>
+                  </div>
+                )}
+
+                {(effectiveIncludeRemoval || effectiveUseFreeProcedure) && (
+                  <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#E5DFD5]/80">
+                    <span className="text-[11px] font-extrabold uppercase tracking-[0.08em] text-[#78716C]">
+                      SUBTOTAL
+                    </span>
+                    <span
+                      className={`text-[17px] font-extrabold shrink-0 ${
+                        effectiveUseFreeProcedure && bookingTotalPrice === 0
+                          ? "text-[#059669]"
+                          : "text-[#111111]"
+                      }`}
+                    >
+                      {effectiveUseFreeProcedure && bookingTotalPrice === 0
+                        ? "R$ 0,00 (GRÁTIS)"
+                        : formatBRL(bookingTotalPrice)}
+                    </span>
+                  </div>
                 )}
               </div>
 
@@ -2514,6 +2907,43 @@ function AgendarContent() {
               </p>
             )}
 
+            {lookupLoyalty && (
+              <div className="space-y-2 animate-card">
+                <LoyaltyCardVisual
+                  clientName={lookupLoyalty.clientName}
+                  loyaltyStampsTotal={lookupLoyalty.loyaltyStampsTotal}
+                  loyaltyCurrentStamps={lookupLoyalty.loyaltyCurrentStamps}
+                  freeMaintenancesAvailable={
+                    lookupLoyalty.freeMaintenancesAvailable
+                  }
+                  freeMaintenancesRedeemed={
+                    lookupLoyalty.freeMaintenancesRedeemed
+                  }
+                  compact
+                  onRedeemClick={
+                    lookupLoyalty.freeMaintenancesAvailable > 0
+                      ? () => {
+                          setShowLookupModal(false);
+                          setClientPhone(
+                            formatPhoneMask(lookupLoyalty.phone || lookupPhone)
+                          );
+                        }
+                      : undefined
+                  }
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowLookupModal(false);
+                    navigate("/fidelidade");
+                  }}
+                  className="w-full py-2.5 px-3 rounded-xl bg-[#FAF8F5] hover:bg-[#F2EFE9] border border-[#E5E0D8] text-[11px] font-extrabold text-[#111111] smooth-press cursor-pointer"
+                >
+                  Abrir Cartão Fidelidade Completo
+                </button>
+              </div>
+            )}
+
             {lookupResults !== null && (
               <ScrollArea maxHeightClass="max-h-72" className="space-y-2.5 pt-1">
                 {lookupResults.length === 0 ? (
@@ -2535,7 +2965,13 @@ function AgendarContent() {
                         className="p-4 rounded-2xl bg-[#FAF8F5] border border-[#E5E0D8] space-y-2.5 animate-card"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div>
+                          <div className="space-y-0.5">
+                            {item.loyaltyFreeMaintenanceUsed && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#18181B] text-[#F4DFB4] text-[9px] font-extrabold uppercase tracking-wider">
+                                <Gift className="w-2.5 h-2.5" />
+                                Cartão Fidelidade
+                              </span>
+                            )}
                             <p className="text-sm font-bold text-[#111111]">
                               {item.serviceName}
                             </p>
@@ -2544,8 +2980,17 @@ function AgendarContent() {
                               <b className="text-[#111111]">{item.time}</b>
                             </p>
                           </div>
-                          <span className="text-sm font-extrabold text-[#111111] shrink-0">
-                            {formatBRL(item.price)}
+                          <span
+                            className={`text-sm font-extrabold shrink-0 ${
+                              item.loyaltyFreeMaintenanceUsed &&
+                              item.price === 0
+                                ? "text-[#059669]"
+                                : "text-[#111111]"
+                            }`}
+                          >
+                            {item.loyaltyFreeMaintenanceUsed && item.price === 0
+                              ? "GRÁTIS"
+                              : formatBRL(item.price)}
                           </span>
                         </div>
 

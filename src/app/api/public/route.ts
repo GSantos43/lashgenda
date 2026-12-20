@@ -2,6 +2,9 @@ import { NextRequest, NextResponse, connection } from "next/server";
 import { prisma, ensureSeedData } from "@/lib/prisma";
 import { parseSlots, parseWeeklySlots } from "@/lib/schedule";
 import { resolveRemovalAddon } from "@/lib/removal-addon";
+import { ensureLoyaltyLinktreeItem } from "@/lib/loyalty-server";
+
+let loyaltyLinkChecked = false;
 
 const HOME_CONFIG_SELECT = {
   id: true,
@@ -91,6 +94,12 @@ export async function GET(req: NextRequest) {
     const scope = req.nextUrl.searchParams.get("scope");
 
     if (scope === "home") {
+      if (!loyaltyLinkChecked) {
+        loyaltyLinkChecked = true;
+        await ensureLoyaltyLinktreeItem().catch(() => {
+          loyaltyLinkChecked = false;
+        });
+      }
       let [config, links] = await Promise.all([
         prisma.studioConfig.findUnique({
           where: { id: 1 },

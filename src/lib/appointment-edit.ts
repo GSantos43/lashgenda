@@ -27,6 +27,7 @@ export interface AppointmentRecord {
   clientAddress?: string;
   clientNotes?: string;
   status: string;
+  loyaltyFreeMaintenanceUsed?: boolean;
 }
 
 export interface ServiceRecord {
@@ -383,8 +384,11 @@ export async function executeAppointmentEdit(
       nextService.name,
       targetIncludeRemoval
     );
+    const baseServicePrice = appointment.loyaltyFreeMaintenanceUsed
+      ? 0
+      : nextService.price;
     updateData.price = calculateTotalWithRemoval(
-      nextService.price,
+      baseServicePrice,
       targetIncludeRemoval,
       removalPrice,
       nextService.name

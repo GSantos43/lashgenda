@@ -72,7 +72,7 @@ export function LinktreeSparklePattern() {
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none select-none absolute inset-0 overflow-hidden sm:rounded-2xl z-0 bg-cover bg-center bg-no-repeat"
+      className="pointer-events-none select-none fixed sm:absolute inset-0 h-[100lvh] sm:h-auto overflow-hidden sm:rounded-2xl z-0 bg-cover bg-top bg-no-repeat"
       style={{
         backgroundImage: "url('/linktree-bg.jpg?v=2')",
         contain: "strict",
